@@ -1,0 +1,35 @@
+[package]
+name = "casino-core"
+version = "0.1.0"
+description = "The chain half every casino program shares: Pinocchio plumbing, the vault, MagicBlock and the treasury instructions."
+edition = "2021"
+
+[features]
+default = ["program", "std"]
+# The on-chain half: the runtime, the vault, MagicBlock, the treasury instructions. With it off
+# the crate is `rng` alone, which is what an engine compiled to wasm takes.
+program = ["dep:pinocchio", "dep:solana-address", "dep:borsh", "dep:bytemuck"]
+std = []
+
+[dependencies]
+pinocchio = { version = "0.11.2", default-features = false, features = [
+    "alloc",
+    "copy",
+    "cpi",
+    "account-resize",
+    "sha2",
+], optional = true }
+# Pinocchio's `Address` is this crate's type. The features are named here rather than left to
+# unification from the game's own tree, so this crate builds the same on its own as inside one:
+# `curve25519` (which implies sha2/syscalls) for find_program_address off-chain, `decode` for
+# from_str_const, `borsh` for the instruction args. Same set the game programs resolve to.
+solana-address = { version = "2.7", default-features = false, features = [
+    "borsh",
+    "curve25519",
+    "decode",
+], optional = true }
+borsh = { version = "1", features = ["derive"], optional = true }
+bytemuck = { version = "1", features = ["derive", "min_const_generics"], optional = true }
+
+[lints.rust]
+unexpected_cfgs = { level = "allow" }
