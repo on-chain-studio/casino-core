@@ -22,13 +22,17 @@ pub const PERMISSION_PROGRAM: Pubkey = Pubkey::from_str_const("ACLseoPoyC3cBqoUt
 /// at the VRF program — `vrf::scoped_identity`.
 pub const VRF_PROGRAM: Pubkey = Pubkey::from_str_const("Vrf1RNUjXmQGjmQrQLvJHs9SNkvDJEsRVFPkfSQUwGz");
 
-/// Every key allowed to sign admin instructions: the dev key, and the mainnet ops key. One admin
-/// pair operates the whole casino, not one per game; a game names another set only by
-/// overriding [`crate::Casino::ADMINS`].
-pub const ADMINS: [Pubkey; 2] = [
-    Pubkey::from_str_const("691aFvKMnHXrMSgqk6G8izoCbVZTmkrRcu8xCeMKfPh1"),
-    Pubkey::from_str_const("2wpqngzMS3CUu6LMaL6M3ykgBGPoXRwP4Ps8TLhx5FZH"),
-];
+/// The mainnet ops key: every game's upgrade authority, and so kept private anyway.
+pub const OPS_KEY: Pubkey = Pubkey::from_str_const("2wpqngzMS3CUu6LMaL6M3ykgBGPoXRwP4Ps8TLhx5FZH");
+/// The dev key, handled like a hot wallet.
+pub const DEV_KEY: Pubkey = Pubkey::from_str_const("691aFvKMnHXrMSgqk6G8izoCbVZTmkrRcu8xCeMKfPh1");
+
+/// Every key allowed to sign admin instructions, unless a game says otherwise by overriding
+/// [`crate::Casino::ADMINS`]: the dev key and the ops key. The games that have moved to the ops key
+/// alone — the dev key may read their books but never move or reprice anything — override it with
+/// [`OPS_ONLY`].
+pub const ADMINS: [Pubkey; 2] = [DEV_KEY, OPS_KEY];
+pub const OPS_ONLY: [Pubkey; 1] = [OPS_KEY];
 
 /// The all-zero mint is native SOL, in the vault and in every game.
 pub const SOL_MINT: [u8; 32] = [0u8; 32];

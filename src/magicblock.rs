@@ -178,9 +178,14 @@ pub fn create_permission(
     )
 }
 
-/// A PRIVATE ephemeral (ER-only) permission on `permissioned`, naming `members`. The ACL program
-/// seats the owning program itself. `payer` (a PDA) fronts the rent; it and `permissioned` sign
-/// by their seeds.
+/// Full read — logs, balances, messages, signatures, account data — minus authority: a reader
+/// must never be able to rewrite the member list through the ACL program.
+pub const MEMBER_READ: u8 = 0xFF & !MemberFlags::AUTHORITY;
+
+/// A PRIVATE ephemeral (ER-only) permission on `permissioned`, naming `members`, each with
+/// `flags` ([`MEMBER_READ`] for readers, 0 for the plain membership that admits a program). The
+/// ACL program seats the owning program itself. `payer` (a PDA) fronts the rent; it and
+/// `permissioned` sign by their seeds.
 #[allow(clippy::too_many_arguments)]
 pub fn create_ephemeral_permission(
     payer: &AccountInfo,
@@ -190,13 +195,14 @@ pub fn create_ephemeral_permission(
     magic_program: &AccountInfo,
     permission_program: &AccountInfo,
     members: &[Pubkey],
+    flags: u8,
     signers_seeds: &[&[&[u8]]],
 ) -> ProgramResult {
     if permission_program.address() != &PERMISSION_PROGRAM_ID {
         return Err(ProgramError::IncorrectProgramId);
     }
     let mut buffer = empty_members();
-    let count = members_with(0, members, &mut buffer)?;
+    let count = members_with(flags, members, &mut buffer)?;
     let lists: Vec<Vec<Seed>> = signers_seeds.iter().map(|list| seeds(list)).collect();
     erp::acl::CreateEphemeralPermission {
         permissioned_account: permissioned,

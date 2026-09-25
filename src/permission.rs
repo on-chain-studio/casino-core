@@ -58,7 +58,8 @@ pub fn set(
 }
 
 /// Makes an ephemeral account private at birth, inside the rollup. `payer` is the sponsor PDA
-/// and `account` the just-created ephemeral PDA; both sign by seeds.
+/// and `account` the just-created ephemeral PDA; both sign by seeds. Each member gets `flags`:
+/// [`magicblock::MEMBER_READ`] for a reader, 0 for a program admitted as top-level.
 #[allow(clippy::too_many_arguments)]
 pub fn create_ephemeral(
     permission_program: &AccountInfo,
@@ -70,12 +71,13 @@ pub fn create_ephemeral(
     ephemeral_vault: &AccountInfo,
     magic_program: &AccountInfo,
     members: Vec<Pubkey>,
+    flags: u8,
 ) -> ProgramResult {
     if *permission_program.address() != PERMISSION_PROGRAM {
         return Err(ProgramError::IncorrectProgramId);
     }
     magicblock::create_ephemeral_permission(
-        payer, account, permission, ephemeral_vault, magic_program, permission_program, &members,
+        payer, account, permission, ephemeral_vault, magic_program, permission_program, &members, flags,
         &[payer_seeds, account_seeds],
     )
 }
