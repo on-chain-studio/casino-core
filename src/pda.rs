@@ -1,11 +1,7 @@
 use crate::chain::*;
 use crate::error::CoreError;
 
-pub fn validate(
-    program_id: &Pubkey,
-    pda_account: &AccountInfo,
-    pda_seeds: &[&[u8]],
-) -> Result<u8, ProgramError> {
+pub fn validate(program_id: &Pubkey, pda_account: &AccountInfo, pda_seeds: &[&[u8]]) -> Result<u8, ProgramError> {
     let (pda, bump) = Pubkey::find_program_address(pda_seeds, program_id);
     if &pda != pda_account.address() {
         return Err(CoreError::InvalidPDA.into());

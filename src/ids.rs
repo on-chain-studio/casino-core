@@ -1,0 +1,34 @@
+//! The programs every casino game talks to. Same on devnet and mainnet.
+
+use crate::chain::Pubkey;
+
+pub use crate::magicblock::{DELEGATION_PROGRAM_ID, EPHEMERAL_VAULT_ID, MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID};
+
+/// The vault program — holds every balance a game touches. A game owns no token accounts: a
+/// ledger per treasury, and payment is a `settle`. Shared by every game, which is the point: a
+/// ledger is `["ledger", owner]`, keyed on the wallet, so a player funded in one game plays the
+/// others without funding again.
+pub const VAULT_PROGRAM: Pubkey = Pubkey::from_str_const("VAULTrDSUBZ8AXL2kGVYE8eKAn7tgWXRPAevNGUsyTV");
+
+/// The vault's seedless authority — its signature is what marks a settle callback as genuine.
+pub const VAULT_AUTHORITY: Pubkey = Pubkey::from_str_const("341xevm3ejTyZCncco8UdEuiagcBbZQtJnEgsDDYBcgs");
+
+pub const TOKEN_PROGRAM: Pubkey = Pubkey::from_str_const("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+
+/// MagicBlock's access-control program — permissions gating who may read an account on the TEE.
+pub const PERMISSION_PROGRAM: Pubkey = Pubkey::from_str_const("ACLseoPoyC3cBqoUtkbjZ4aDrkurZW86v19pXz2XQnp1");
+
+/// MagicBlock VRF program. Callbacks are signed by the scoped identity `["identity", program]`
+/// at the VRF program — `vrf::scoped_identity`.
+pub const VRF_PROGRAM: Pubkey = Pubkey::from_str_const("Vrf1RNUjXmQGjmQrQLvJHs9SNkvDJEsRVFPkfSQUwGz");
+
+/// Every key allowed to sign admin instructions: the dev key, and the mainnet ops key. One admin
+/// pair operates the whole casino, not one per game; a game names another set only by
+/// overriding [`crate::Casino::ADMINS`].
+pub const ADMINS: [Pubkey; 2] = [
+    Pubkey::from_str_const("691aFvKMnHXrMSgqk6G8izoCbVZTmkrRcu8xCeMKfPh1"),
+    Pubkey::from_str_const("2wpqngzMS3CUu6LMaL6M3ykgBGPoXRwP4Ps8TLhx5FZH"),
+];
+
+/// The all-zero mint is native SOL, in the vault and in every game.
+pub const SOL_MINT: [u8; 32] = [0u8; 32];

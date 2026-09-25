@@ -1,12 +1,12 @@
-//! The chain, as this program uses it — on Pinocchio, under the names the program was written
-//! with. An account is a view straight onto the runtime's input rather than a copy of it, and a
-//! call to another program is built the way it always was: an `Instruction` of `AccountMeta`s and
-//! bytes, handed the accounts it names in any order.
+//! The chain, as a casino program uses it — on Pinocchio, under the names the programs were
+//! written with. An account is a view straight onto the runtime's input rather than a copy of
+//! it, and a call to another program is built the way it always was: an `Instruction` of
+//! `AccountMeta`s and bytes, handed the accounts it names in any order.
 
 use pinocchio::cpi::{invoke_signed_unchecked, CpiAccount, Seed, Signer};
 use pinocchio::instruction::{InstructionAccount, InstructionView};
 
-pub use pinocchio::account::RefMut;
+pub use pinocchio::account::{Ref, RefMut};
 pub use pinocchio::cpi::set_return_data;
 pub use pinocchio::error::ProgramError;
 pub use pinocchio::{AccountView as AccountInfo, Address as Pubkey, ProgramResult};
@@ -16,14 +16,20 @@ pub const MAX_PERMITTED_DATA_INCREASE: usize = 10_240;
 
 pub const SYSTEM_PROGRAM: Pubkey = Pubkey::from_str_const("11111111111111111111111111111111");
 
-/// The account operations the program was written against, on an account view. A view is a
+/// The account operations the programs were written against, on an account view. A view is a
 /// pointer into the runtime's input, so writing through a copy of one writes the account.
 pub trait AccountExt {
+    fn try_borrow_data<'a>(&'a self) -> Result<Ref<'a, [u8]>, ProgramError>;
     fn try_borrow_mut_data<'a>(&'a self) -> Result<RefMut<'a, [u8]>, ProgramError>;
     fn resize(&self, new_len: usize) -> ProgramResult;
 }
 
 impl AccountExt for AccountInfo {
+    #[inline(always)]
+    fn try_borrow_data<'a>(&'a self) -> Result<Ref<'a, [u8]>, ProgramError> {
+        self.try_borrow()
+    }
+
     #[inline(always)]
     fn try_borrow_mut_data<'a>(&'a self) -> Result<RefMut<'a, [u8]>, ProgramError> {
         let mut view = *self;
@@ -139,4 +145,32 @@ pub mod system_instruction {
             data,
         }
     }
+}
+
+/// sha256 over `parts` in order, as `solana-program`'s `hashv`: the syscall on chain, the
+/// library off it.
+pub fn hashv(parts: &[&[u8]]) -> [u8; 32] {
+    #[cfg(target_os = "solana")]
+    {
+        let mut out = [0u8; 32];
+        unsafe {
+            pinocchio::syscalls::sol_sha256(parts.as_ptr() as *const u8, parts.len() as u64, out.as_mut_ptr());
+        }
+        out
+    }
+    #[cfg(not(target_os = "solana"))]
+    {
+        use sha2::Digest;
+        let mut hasher = sha2::Sha256::new();
+        for part in parts {
+            hasher.update(part);
+        }
+        hasher.finalize().into()
+    }
+}
+
+/// The clock sysvar's wall time, in unix seconds.
+pub fn unix_timestamp() -> Result<i64, ProgramError> {
+    use pinocchio::sysvars::Sysvar;
+    Ok(pinocchio::sysvars::clock::Clock::get()?.unix_timestamp)
 }

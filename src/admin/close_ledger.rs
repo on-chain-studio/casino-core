@@ -1,9 +1,9 @@
 use borsh::{BorshDeserialize, BorshSerialize};
+
 use crate::chain::*;
+use crate::{vault, Casino};
 
-use crate::host::Host;
-use crate::vault;
-
+/// Closes a treasury ledger and its permission, sweeping balances back to the treasury.
 /// Accounts: [admin (signer), treasury, ledger, reserve, permission, permission_program,
 ///            vault_program, token_program, system_program,
 ///            then (reserve_token, treasury_token) per non-zero mint, in entry order]
@@ -12,13 +12,11 @@ pub struct CloseLedger {
     pub which: u8,
 }
 
-
 impl CloseLedger {
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    pub fn process<'a>(
+    pub fn process<C: Casino>(
         &self,
-        host: &Host,
         admin: &AccountInfo,
         treasury: &AccountInfo,
         ledger: &AccountInfo,
@@ -30,15 +28,11 @@ impl CloseLedger {
         system_program: &AccountInfo,
         extra: &[AccountInfo],
     ) -> ProgramResult {
-
-        host.require_admin(admin)?;
-
-        let (seed, bump) = host.treasury(self.which, treasury)?;
-
+        C::require_admin(admin)?;
+        let (seed, bump) = C::treasury(self.which, treasury)?;
         vault::close_ledger(
-            vault_program, admin, treasury, ledger, reserve, permission, permission_program,
-            token_program, system_program, extra,
-            &[seed, &[bump]],
+            vault_program, admin, treasury, ledger, reserve, permission, permission_program, token_program,
+            system_program, extra, &[seed, &[bump]],
         )
     }
 }

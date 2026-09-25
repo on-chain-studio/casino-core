@@ -1,11 +1,10 @@
 use borsh::{BorshDeserialize, BorshSerialize};
+
 use crate::chain::*;
+use crate::{vault, Casino};
 
-use crate::host::Host;
-use crate::{pda, vault};
-
-/// Takes settled profit out of the house ledger and onto an admin's. House only: the other
-/// treasuries a game keeps are pots it owes to players, not money it may withdraw.
+/// Moves value from the house ledger (treasury 0) to the admin's own ledger. Only the house:
+/// a game with a pot never signs for it here, which is what makes the pot unwithdrawable.
 /// Accounts: [admin (signer), house, house_ledger, admin_ledger, vault_program]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct WithdrawHouse {
@@ -13,27 +12,20 @@ pub struct WithdrawHouse {
     pub amount: u64,
 }
 
-
 impl WithdrawHouse {
     #[inline(always)]
-    pub fn process<'a>(
+    pub fn process<C: Casino>(
         &self,
-        host: &Host,
         admin: &AccountInfo,
         house: &AccountInfo,
         house_ledger: &AccountInfo,
         admin_ledger: &AccountInfo,
         vault_program: &AccountInfo,
     ) -> ProgramResult {
-        let program_id = &host.id;
-
-        host.require_admin(admin)?;
-        let house_bump = pda::validate(program_id, house, &[b"house"])?;
-
+        C::require_admin(admin)?;
+        let (seed, house_bump) = C::treasury(0, house)?;
         vault::settle(
-            vault_program, house_ledger, admin_ledger, house, admin,
-            house.address(),
-            &[b"house", &[house_bump]],
+            vault_program, house_ledger, admin_ledger, house, admin, house.address(), &[seed, &[house_bump]],
             &self.mint, self.amount,
         )
     }

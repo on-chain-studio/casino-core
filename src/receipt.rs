@@ -1,8 +1,6 @@
-
 use crate::chain::*;
-
-use crate::constants::VAULT_PROGRAM;
 use crate::error::CoreError;
+use crate::ids::VAULT_PROGRAM;
 
 /// Anchor's `sha256("global:create_receipt")[..8]`.
 const CREATE_RECEIPT_DISC: [u8; 8] = [187, 57, 104, 13, 15, 1, 219, 99];
@@ -31,7 +29,7 @@ fn seeds_arg(seeds: &[&[u8]]) -> Vec<u8> {
 /// Touches no ledger, so it can run as a game CPI in the rollup (a ledger there fails the ACL);
 /// consent is checked at settle. Seeded and signed by the `consenter`, so it can't be minted for another.
 #[allow(clippy::too_many_arguments)]
-pub fn create<'a>(
+pub fn create(
     vault_program: &AccountInfo,
     authority: &AccountInfo,
     authority_ledger: &AccountInfo,
@@ -47,8 +45,7 @@ pub fn create<'a>(
     args: &[u8],
     movements: &[Movement],
 ) -> ProgramResult {
-    let mut data =
-        Vec::with_capacity(64 + movements.len() * MOVEMENT_SIZE + owners.len() * 32 + args.len());
+    let mut data = Vec::with_capacity(64 + movements.len() * MOVEMENT_SIZE + owners.len() * 32 + args.len());
     data.extend_from_slice(&CREATE_RECEIPT_DISC);
     data.extend_from_slice(&(movements.len() as u32).to_le_bytes());
     for m in movements {
@@ -82,54 +79,32 @@ pub fn create<'a>(
             data,
         },
         &[
-            vault_program.clone(), authority.clone(), authority_ledger.clone(),
-            consenter.clone(), receipt.clone(), ephemeral_vault.clone(),
-            magic_program.clone(), magic_context.clone(),
+            *vault_program, *authority, *authority_ledger, *consenter, *receipt, *ephemeral_vault, *magic_program,
+            *magic_context,
         ],
         &[authority_seeds],
     )
 }
 
-/// The vault's seedless authority — its signature is what marks a settle callback as genuine.
-pub const VAULT_AUTHORITY: Pubkey =
-    Pubkey::from_str_const("341xevm3ejTyZCncco8UdEuiagcBbZQtJnEgsDDYBcgs");
-
 pub fn require_callback(vault_authority: &AccountInfo) -> Result<(), ProgramError> {
-    if !vault_authority.is_signer() || vault_authority.address() != &VAULT_AUTHORITY {
+    if !vault_authority.is_signer() || vault_authority.address() != &crate::ids::VAULT_AUTHORITY {
         return Err(CoreError::NotPaid.into());
     }
     Ok(())
 }
 
-pub fn close<'a>(
+/// Closes an ephemeral account the house sponsored.
+pub fn close(
     magic_program: &AccountInfo,
     house: &AccountInfo,
     receipt: &AccountInfo,
     ephemeral_vault: &AccountInfo,
     house_bump: u8,
 ) -> ProgramResult {
-    invoke_signed(
-        &Instruction {
-            program_id: *magic_program.address(),
-            accounts: vec![
-                AccountMeta::new(*house.address(), true),
-                AccountMeta::new(*receipt.address(), false),
-                AccountMeta::new(*ephemeral_vault.address(), false),
-            ],
-            // MagicBlockInstruction::CloseEphemeralAccount = variant 14 (bincode u32 LE)
-            data: 14u32.to_le_bytes().to_vec(),
-        },
-        &[house.clone(), receipt.clone(), ephemeral_vault.clone()],
-        &[&[b"house", &[house_bump]]],
-    )
+    crate::magicblock::close_ephemeral_account(magic_program, house, receipt, ephemeral_vault, &[&[b"house", &[house_bump]]])
 }
 
-/// `["receipt", program, consenter]` — the session key's receipt for this program. The program
-/// is named rather than reached for, so a game passes its own id (`HOST.id`).
+/// `["receipt", program, consenter]` — the session key's receipt for this program.
 pub fn address(program_id: &Pubkey, consenter: &Pubkey) -> Pubkey {
-    Pubkey::find_program_address(
-        &[b"receipt", program_id.as_ref(), consenter.as_ref()],
-        &VAULT_PROGRAM,
-    )
-    .0
+    Pubkey::find_program_address(&[b"receipt", program_id.as_ref(), consenter.as_ref()], &VAULT_PROGRAM).0
 }

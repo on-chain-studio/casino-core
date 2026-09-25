@@ -1,14 +1,21 @@
 [package]
 name = "casino-core"
 version = "0.1.0"
-description = "The chain half every casino program shares: Pinocchio plumbing, the vault, MagicBlock and the treasury instructions."
+description = "What every casino program shares: the chain on Pinocchio, the vault, receipts, MagicBlock (delegation, permissions, VRF, tasks) through ephemeral-rollups-pinocchio, and the admin instructions."
 edition = "2021"
 
 [features]
 default = ["program", "std"]
 # The on-chain half: the runtime, the vault, MagicBlock, the treasury instructions. With it off
 # the crate is `rng` alone, which is what an engine compiled to wasm takes.
-program = ["dep:pinocchio", "dep:solana-address", "dep:borsh", "dep:bytemuck"]
+program = [
+    "dep:pinocchio",
+    "dep:solana-address",
+    "dep:borsh",
+    "dep:bytemuck",
+    "dep:ephemeral-rollups-pinocchio",
+    "dep:sha2",
+]
 std = []
 
 [dependencies]
@@ -30,6 +37,13 @@ solana-address = { version = "2.7", default-features = false, features = [
 ], optional = true }
 borsh = { version = "1", features = ["derive"], optional = true }
 bytemuck = { version = "1", features = ["derive", "min_const_generics"], optional = true }
+# MagicBlock's own crate for Pinocchio programs: delegation, ephemeral accounts, permissions, the
+# VRF and the task scheduler, rather than their wire formats written out here.
+ephemeral-rollups-pinocchio = { version = "0.17.3", default-features = false, optional = true }
+
+# `chain::hashv` off the chain; on it, the syscall.
+[target.'cfg(not(target_os = "solana"))'.dependencies]
+sha2 = { version = "0.10", optional = true }
 
 [lints.rust]
 unexpected_cfgs = { level = "allow" }
