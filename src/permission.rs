@@ -6,10 +6,9 @@
 //! without membership. A member list gates reads, never plays: a player can act on an account
 //! they cannot read, through a program that can.
 //!
-//! A permission protects an account only while it exists: close it and the account's whole
-//! history is public again. Per-player permissions are therefore never closed. And a list is
-//! never rewritten: an update through the ACL program drops the owning program from it and the
-//! rollup then refuses it for good. A permission is made once, right.
+//! A permission protects an account only while it exists, so a per-player permission is never
+//! closed on its own. The ACL program's update drops the owning program from the list, so a list
+//! is never updated: [`upgrade_ephemeral`] closes and recreates it in one instruction instead.
 
 use crate::chain::*;
 use crate::ids::{PERMISSION_PROGRAM, VAULT_PROGRAM};
@@ -82,7 +81,8 @@ pub fn create_ephemeral(
     )
 }
 
-/// Drops an ephemeral permission along with its account. Never for a per-player account.
+/// Drops an ephemeral permission along with its account. Never for a per-player account; use
+/// [`upgrade_ephemeral`] to change one.
 #[allow(clippy::too_many_arguments)]
 pub fn close_ephemeral(
     permission_program: &AccountInfo,
@@ -101,4 +101,69 @@ pub fn close_ephemeral(
         payer, account, permission, ephemeral_vault, magic_program, permission_program,
         &[payer_seeds, account_seeds],
     )
+}
+
+/// Makes `account`'s ephemeral permission list every one of `members`, creating it if absent.
+/// Members already listed are kept; the recreated list gives them all `flags`.
+#[allow(clippy::too_many_arguments)]
+pub fn upgrade_ephemeral(
+    program_id: &Pubkey,
+    permission_program: &AccountInfo,
+    account: &AccountInfo,
+    account_seeds: &[&[u8]],
+    permission: &AccountInfo,
+    payer: &AccountInfo,
+    payer_seeds: &[&[u8]],
+    ephemeral_vault: &AccountInfo,
+    magic_program: &AccountInfo,
+    members: Vec<Pubkey>,
+    flags: u8,
+) -> ProgramResult {
+    if *permission_program.address() != PERMISSION_PROGRAM {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    if *permission.address() != address(account.address()) {
+        return Err(ProgramError::InvalidArgument);
+    }
+    if permission.data_len() == 0 {
+        return create_ephemeral(
+            permission_program, account, account_seeds, permission, payer, payer_seeds, ephemeral_vault,
+            magic_program, members, flags,
+        );
+    }
+    if !permission.owned_by(&PERMISSION_PROGRAM) {
+        return Err(ProgramError::IllegalOwner);
+    }
+    let mut listed = listed(&permission.try_borrow()?, account.address(), program_id)?;
+    let missing: Vec<Pubkey> = members.into_iter().filter(|m| !listed.contains(m)).collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    listed.extend(missing);
+    close_ephemeral(
+        permission_program, account, account_seeds, permission, payer, payer_seeds, ephemeral_vault, magic_program,
+    )?;
+    create_ephemeral(
+        permission_program, account, account_seeds, permission, payer, payer_seeds, ephemeral_vault, magic_program,
+        listed, flags,
+    )
+}
+
+/// The members of a private ephemeral permission on `account`, minus the owning program, which the
+/// ACL program seats by itself.
+fn listed(data: &[u8], account: &Pubkey, program_id: &Pubkey) -> Result<Vec<Pubkey>, ProgramError> {
+    // A 35-byte header (discriminator, bump, account, private), then 33-byte members (flags, key).
+    const HEADER: usize = 35;
+    const MEMBER: usize = 33;
+    if data.len() < HEADER + MEMBER || (data.len() - HEADER) % MEMBER != 0 || data[2..34] != *account.as_ref()
+        || data[34] != 1
+    {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let keys = data[HEADER..].chunks_exact(MEMBER).map(|m| Pubkey::new_from_array(m[1..].try_into().unwrap()));
+    let (owner, members): (Vec<Pubkey>, Vec<Pubkey>) = keys.partition(|key| key == program_id);
+    if owner.is_empty() {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    Ok(members)
 }
