@@ -646,3 +646,47 @@ name = "zeroize"
 version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e13c156562582aa81c60cb29407084cdb54c4164760106ab78e6c5b0858cf64e"
+
+[[patch.unused]]
+name = "slots"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "slots-engine"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "blackjack"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "blackjack-engine"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "casino-web"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "casino-ops"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "scratch-cards"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "scratch-engine"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "bingo-engine"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "video-bingo"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "page"
+version = "0.1.0"
