@@ -2,9 +2,6 @@
 //! commit-and-undelegate, and TEE permissions — through `ephemeral-rollups-pinocchio`,
 //! MagicBlock's own crate for Pinocchio programs. Nothing here spells out a wire format; each
 //! function only shapes the game's accounts and seeds into the crate's call.
-//!
-//! Permissions are never updated: `UpdateEphemeralPermission` drops the owning program from the list.
-//! See [`crate::permission::upgrade_ephemeral`].
 
 use crate::chain::*;
 use ephemeral_rollups_pinocchio as erp;

@@ -7,7 +7,7 @@
 //! they cannot read, through a program that can.
 //!
 //! A permission protects an account only while it exists, so a per-player permission is never
-//! closed on its own. [`upgrade_ephemeral`] replaces it atomically; [`add_caller`] extends a
+//! closed on its own. [`upgrade_ephemeral`] updates it in place; [`add_caller`] extends a
 //! standard permission in place while retaining its existing members and flags.
 
 use crate::chain::*;
@@ -104,7 +104,7 @@ pub fn close_ephemeral(
 }
 
 /// Makes `account`'s ephemeral permission list every one of `members`, creating it if absent.
-/// Members already listed are kept; the recreated list gives them all `flags`.
+/// Existing members and flags are retained; only new members receive `flags`.
 #[allow(clippy::too_many_arguments)]
 pub fn upgrade_ephemeral(
     program_id: &Pubkey,
@@ -134,35 +134,46 @@ pub fn upgrade_ephemeral(
     if !permission.owned_by(&PERMISSION_PROGRAM) {
         return Err(ProgramError::IllegalOwner);
     }
+    use ephemeral_rollups_pinocchio::acl::{EphemeralMembersArgs, Member, MemberFlags, UpdateEphemeralPermission};
+    use pinocchio::cpi::{Seed, Signer};
     let mut listed = listed(&permission.try_borrow()?, account.address(), program_id)?;
-    let missing: Vec<Pubkey> = members.into_iter().filter(|m| !listed.contains(m)).collect();
-    if missing.is_empty() {
-        return Ok(());
+    let original_len = listed.len();
+    for key in members {
+        if !listed.iter().any(|member| member.pubkey == key) {
+            listed.push(Member { flags: MemberFlags::from_acl_flag_byte(flags), pubkey: key });
+        }
     }
-    listed.extend(missing);
-    close_ephemeral(
-        permission_program, account, account_seeds, permission, payer, payer_seeds, ephemeral_vault, magic_program,
-    )?;
-    create_ephemeral(
-        permission_program, account, account_seeds, permission, payer, payer_seeds, ephemeral_vault, magic_program,
-        listed, flags,
-    )
+    if listed.len() == original_len { return Ok(()); }
+    if listed.len() > 16 { return Err(ProgramError::InvalidArgument); }
+    let account_seeds: Vec<Seed> = account_seeds.iter().map(|s| Seed::from(*s)).collect();
+    let payer_seeds: Vec<Seed> = payer_seeds.iter().map(|s| Seed::from(*s)).collect();
+    UpdateEphemeralPermission {
+        permissioned_account: account,
+        permission,
+        payer,
+        authority: account,
+        vault: ephemeral_vault,
+        magic_program,
+        permission_program,
+        authority_is_signer: false,
+        args: EphemeralMembersArgs { is_private: true, members: &listed },
+    }.invoke_signed::<600>(&[Signer::from(account_seeds.as_slice()), Signer::from(payer_seeds.as_slice())])
 }
 
-/// The members of a private ephemeral permission on `account`, minus the owning program, which the
-/// ACL program seats by itself.
-fn listed(data: &[u8], account: &Pubkey, program_id: &Pubkey) -> Result<Vec<Pubkey>, ProgramError> {
-    // A 35-byte header (discriminator, bump, account, private), then 33-byte members (flags, key).
+fn listed(data: &[u8], account: &Pubkey, program_id: &Pubkey)
+    -> Result<Vec<ephemeral_rollups_pinocchio::acl::Member>, ProgramError> {
+    use ephemeral_rollups_pinocchio::acl::{Member, MemberFlags};
     const HEADER: usize = 35;
     const MEMBER: usize = 33;
     if data.len() < HEADER + MEMBER || (data.len() - HEADER) % MEMBER != 0 || data[2..34] != *account.as_ref()
-        || data[34] != 1
-    {
+        || data[34] != 1 {
         return Err(ProgramError::InvalidAccountData);
     }
-    let keys = data[HEADER..].chunks_exact(MEMBER).map(|m| Pubkey::new_from_array(m[1..].try_into().unwrap()));
-    let (owner, members): (Vec<Pubkey>, Vec<Pubkey>) = keys.partition(|key| key == program_id);
-    if owner.is_empty() {
+    let members: Vec<Member> = data[HEADER..].chunks_exact(MEMBER).map(|m| Member {
+        flags: MemberFlags::from_acl_flag_byte(m[0]),
+        pubkey: Pubkey::new_from_array(m[1..].try_into().unwrap()),
+    }).collect();
+    if !members.iter().any(|member| member.pubkey == *program_id) {
         return Err(ProgramError::InvalidAccountData);
     }
     Ok(members)
@@ -194,4 +205,33 @@ pub fn add_caller(program_id: &Pubkey, account: &AccountInfo, permission: &Accou
     let seeds: Vec<Seed> = seeds.iter().map(|s| Seed::from(*s)).collect();
     cpi_update_permission(account, account, permission, acl.address(), false, true,
         MembersArgs { members: Some(&members) }, Some(Signer::from(seeds.as_slice())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ephemeral_members_retain_owner_and_flags() {
+        let account = Pubkey::new_from_array([1; 32]);
+        let program = Pubkey::new_from_array([2; 32]);
+        let reader = Pubkey::new_from_array([3; 32]);
+        let mut data = vec![0; 35];
+        data[2..34].copy_from_slice(account.as_ref());
+        data[34] = 1;
+        for (key, flags) in [(program, 0), (reader, 254)] {
+            data.push(flags);
+            data.extend_from_slice(key.as_ref());
+        }
+        let members = listed(&data, &account, &program).unwrap();
+        assert_eq!(members.len(), 2);
+        assert_eq!(members[0].pubkey, program);
+        assert_eq!(members[0].flags.as_u8(), 0);
+        assert_eq!(members[1].pubkey, reader);
+        assert_eq!(members[1].flags.as_u8(), 254);
+        assert!(listed(&data, &reader, &program).is_err());
+        assert!(listed(&data, &account, &account).is_err());
+        data[34] = 0;
+        assert!(listed(&data, &account, &program).is_err());
+    }
 }
