@@ -19,13 +19,13 @@ impl AddCaller {
             return vault::add_caller(&C::ID, vault_program, owner, account, permission, acl,
                 &[seed, &[bump]], &self.caller);
         }
-        if !account.owned_by(&C::ID) { return Err(ProgramError::IllegalOwner); }
+        if !account.owned_by(&C::ID) && !account.owned_by(&crate::magicblock::DELEGATION_PROGRAM_ID) { return Err(ProgramError::IllegalOwner); }
         if self.seeds.is_empty() || self.seeds.len() > 15 || self.seeds.iter().any(|s| s.len() > 32) {
             return Err(ProgramError::InvalidSeeds);
         }
         let mut seeds: Vec<&[u8]> = self.seeds.iter().map(Vec::as_slice).collect();
         let bump = [pda::validate(&C::ID, account, &seeds)?];
         seeds.push(&bump);
-        permission::add_caller(account, permission, acl, &seeds, self.caller)
+        permission::add_caller(&C::ID, account, permission, acl, &seeds, self.caller)
     }
 }

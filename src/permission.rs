@@ -168,7 +168,7 @@ fn listed(data: &[u8], account: &Pubkey, program_id: &Pubkey) -> Result<Vec<Pubk
     Ok(members)
 }
 
-pub fn add_caller(account: &AccountInfo, permission: &AccountInfo, acl: &AccountInfo,
+pub fn add_caller(program_id: &Pubkey, account: &AccountInfo, permission: &AccountInfo, acl: &AccountInfo,
     seeds: &[&[u8]], caller: Pubkey) -> ProgramResult {
     use ephemeral_rollups_pinocchio::acl::{Permission, Member, MemberFlags, MembersArgs, cpi_update_permission};
     use pinocchio::cpi::{Seed, Signer};
@@ -183,7 +183,7 @@ pub fn add_caller(account: &AccountInfo, permission: &AccountInfo, acl: &Account
     }
     let Some(existing) = parsed.members else { return Ok(()); };
     let mut members = existing.to_vec();
-    for key in [*account.owner(), caller] {
+    for key in [*program_id, caller] {
         if !members.iter().any(|m| m.pubkey == key) {
             members.push(Member { flags: MemberFlags::default(), pubkey: key });
         }
