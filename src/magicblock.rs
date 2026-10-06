@@ -122,6 +122,21 @@ pub fn create_ephemeral_account(
     EphemeralAccount::new(sponsor, ephemeral, vault, magic_program).with_signers(&signers(&lists)).create(data_len)
 }
 
+pub fn resize_ephemeral_account(
+    sponsor: &AccountInfo,
+    ephemeral: &AccountInfo,
+    vault: &AccountInfo,
+    magic_program: &AccountInfo,
+    data_len: u32,
+    signers_seeds: &[&[&[u8]]],
+) -> ProgramResult {
+    if magic_program.address() != &MAGIC_PROGRAM_ID {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    let lists: Vec<Vec<Seed>> = signers_seeds.iter().map(|list| seeds(list)).collect();
+    EphemeralAccount::new(sponsor, ephemeral, vault, magic_program).with_signers(&signers(&lists)).resize(data_len)
+}
+
 /// Drops `ephemeral`, its rent going back to `sponsor`, who signs.
 pub fn close_ephemeral_account(
     magic_program: &AccountInfo,
