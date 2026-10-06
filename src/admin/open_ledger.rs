@@ -31,6 +31,10 @@ impl OpenLedger {
         vault::open_ledger(
             program_id, vault_program, admin, treasury, ledger, permission, permission_program, system_program,
             &[seed, &[bump]], self.slots,
-        )
+        )?;
+        for caller in C::CALLERS {
+            vault::add_caller(program_id, vault_program, treasury, ledger, permission, permission_program, &[seed, &[bump]], caller)?;
+        }
+        Ok(())
     }
 }

@@ -32,6 +32,12 @@ impl SetPrivacy {
         vault::set_privacy(
             program_id, vault_program, admin, treasury, ledger, permission, permission_program, system_program,
             &[seed, &[bump]], self.public == 1,
-        )
+        )?;
+        if self.public == 0 {
+            for caller in C::CALLERS {
+                vault::add_caller(program_id, vault_program, treasury, ledger, permission, permission_program, &[seed, &[bump]], caller)?;
+            }
+        }
+        Ok(())
     }
 }

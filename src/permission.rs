@@ -7,8 +7,8 @@
 //! they cannot read, through a program that can.
 //!
 //! A permission protects an account only while it exists, so a per-player permission is never
-//! closed on its own. The ACL program's update drops the owning program from the list, so a list
-//! is never updated: [`upgrade_ephemeral`] closes and recreates it in one instruction instead.
+//! closed on its own. [`upgrade_ephemeral`] replaces it atomically; [`add_caller`] extends a
+//! standard permission in place while retaining its existing members and flags.
 
 use crate::chain::*;
 use crate::ids::{PERMISSION_PROGRAM, VAULT_PROGRAM};
@@ -166,4 +166,32 @@ fn listed(data: &[u8], account: &Pubkey, program_id: &Pubkey) -> Result<Vec<Pubk
         return Err(ProgramError::InvalidAccountData);
     }
     Ok(members)
+}
+
+pub fn add_caller(account: &AccountInfo, permission: &AccountInfo, acl: &AccountInfo,
+    seeds: &[&[u8]], caller: Pubkey) -> ProgramResult {
+    use ephemeral_rollups_pinocchio::acl::{Permission, Member, MemberFlags, MembersArgs, cpi_update_permission};
+    use pinocchio::cpi::{Seed, Signer};
+    if acl.address() != &PERMISSION_PROGRAM || !permission.owned_by(&PERMISSION_PROGRAM) {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    if permission.address() != &address(account.address()) { return Err(ProgramError::InvalidSeeds); }
+    let data = permission.try_borrow()?;
+    let parsed = Permission::try_from_slice(&data)?;
+    if parsed.discriminator != 0 || parsed.permissioned_account != *account.address() {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let Some(existing) = parsed.members else { return Ok(()); };
+    let mut members = existing.to_vec();
+    for key in [*account.owner(), caller] {
+        if !members.iter().any(|m| m.pubkey == key) {
+            members.push(Member { flags: MemberFlags::default(), pubkey: key });
+        }
+    }
+    if members.len() == existing.len() { return Ok(()); }
+    if members.len() > 16 { return Err(ProgramError::InvalidArgument); }
+    drop(data);
+    let seeds: Vec<Seed> = seeds.iter().map(|s| Seed::from(*s)).collect();
+    cpi_update_permission(account, account, permission, acl.address(), false, true,
+        MembersArgs { members: Some(&members) }, Some(Signer::from(seeds.as_slice())))
 }

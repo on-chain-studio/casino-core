@@ -61,6 +61,7 @@ use chain::{AccountInfo, ProgramError, ProgramResult, Pubkey};
 ///
 /// impl Casino for Game {
 ///     const ID: Pubkey = crate::ID;
+///     const CALLERS: &'static [Pubkey] = &[];
 ///     const TREASURIES: &'static [&'static [u8]] = &[b"house"];
 /// }
 /// ```
@@ -71,6 +72,7 @@ pub trait Casino {
     /// Every key allowed to sign admin instructions: the casino's pair unless the game says
     /// otherwise.
     const ADMINS: &'static [Pubkey] = &ids::ADMINS;
+    const CALLERS: &'static [Pubkey] = &[];
     /// The seeds of the treasury PDAs this game keeps, in the order `which` indexes them. Each
     /// owns a vault ledger; 0 is the house, the payer inside the rollup. The order is wire format:
     /// it is what every treasury instruction's `which` byte means, so a seed may be appended but

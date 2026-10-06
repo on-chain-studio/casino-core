@@ -317,3 +317,18 @@ pub fn close_ledger(
         &[treasury_seeds],
     )
 }
+
+/// Grants a caller access to a treasury ledger; only its owner PDA can authorize this CPI.
+pub fn add_caller(program_id: &Pubkey, vault: &AccountInfo, treasury: &AccountInfo,
+    ledger: &AccountInfo, permission: &AccountInfo, acl: &AccountInfo,
+    treasury_seeds: &[&[u8]], caller: &Pubkey) -> ProgramResult {
+    if vault.address() != &VAULT_PROGRAM { return Err(ProgramError::IncorrectProgramId); }
+    let mut data = vec![179, 6, 243, 124, 245, 19, 225, 185];
+    data.extend_from_slice(program_id.as_ref());
+    data.extend_from_slice(&seeds_arg(treasury_seeds));
+    data.extend_from_slice(caller.as_ref());
+    invoke_signed(&Instruction { program_id: VAULT_PROGRAM, accounts: vec![
+        AccountMeta::new_readonly(*treasury.address(), true), AccountMeta::new_readonly(*ledger.address(), false),
+        AccountMeta::new(*permission.address(), false), AccountMeta::new_readonly(*acl.address(), false)], data },
+        &[*vault, *treasury, *ledger, *permission, *acl], &[treasury_seeds])
+}

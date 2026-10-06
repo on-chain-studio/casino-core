@@ -23,3 +23,6 @@ pub use set_privacy::SetPrivacy;
 pub use withdraw_house::WithdrawHouse;
 pub use grow_config::GrowConfig;
 pub use close_player_account::close_player_account;
+
+pub mod add_caller;
+pub use add_caller::AddCaller;
