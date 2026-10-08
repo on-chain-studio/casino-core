@@ -34,5 +34,14 @@ pub const DEV_KEY: Pubkey = Pubkey::from_str_const("691aFvKMnHXrMSgqk6G8izoCbVZT
 pub const ADMINS: [Pubkey; 2] = [DEV_KEY, OPS_KEY];
 pub const OPS_ONLY: [Pubkey; 1] = [OPS_KEY];
 
+/// The casino floor ("private casino"): where avatars walk, and the stations they sit at to play
+/// any game here. Games list it as a caller and as a member of every private account it reads.
+pub const FLOOR: Pubkey = Pubkey::from_str_const("EzQPZpLj8DccG7M7VCyr9kEm4wFLZi6pDGfxrAsLNz6z");
+/// The floor's `["house"]` PDA, pinned so a callback need not derive it.
+pub const FLOOR_HOUSE: Pubkey = Pubkey::from_str_const("7S7JCKfXw5q13JKxGz18rnL1xZoMc4tkxE3NiphD6eEz");
+
+/// The rollup's task scheduler signs each task it fires with `["crank-executor", payer]` here.
+pub const CRANK_PROGRAM: Pubkey = Pubkey::from_str_const("Crank11111111111111111111111111111111111111");
+
 /// The all-zero mint is native SOL, in the vault and in every game.
 pub const SOL_MINT: [u8; 32] = [0u8; 32];

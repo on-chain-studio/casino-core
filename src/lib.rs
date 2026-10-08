@@ -10,6 +10,8 @@
 //! - the admin instructions that stand a program up against the vault and the TEE ([`admin`]);
 //! - the config account as a shelf of published items, and per-mint payout rows for a game's
 //!   analytics ([`shelf`], [`analytics`]).
+//! - the trailer every play account ends in, through which the casino floor shows any game's
+//!   result at its stations ([`observe`]).
 //!
 //! A game plugs in through [`Casino`]: its id, its admins, and which treasury PDAs it owns. Its own
 //! `#[program]` block names the instructions and their numbers.
@@ -33,6 +35,8 @@ pub mod error;
 pub mod ids;
 #[cfg(feature = "program")]
 pub mod magicblock;
+#[cfg(feature = "program")]
+pub mod observe;
 #[cfg(feature = "program")]
 pub mod pda;
 #[cfg(feature = "program")]
