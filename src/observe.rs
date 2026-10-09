@@ -6,6 +6,10 @@
 //! grow without moving it. The floor reads it from the game-owned account, which is what makes
 //! anything it publishes true; it trusts nothing a client or a task says about the result.
 //!
+//! What the trailer holds is what an onlooker at a real table would see: what was staked and where,
+//! how it came out, and what it paid. How the result was drawn, who the player is, and how many
+//! bets they have ever placed stay private.
+//!
 //! When a seated player bets, the client names the floor station as one extra account on the
 //! settle, and the game keeps it as the trailer's `observer` for that bet only. The result
 //! callback then schedules one [`PUBLISH`] on the floor, paid by the game's house: the floor's
@@ -20,7 +24,7 @@ use crate::task;
 use crate::vrf::SerializableAccountMeta;
 
 /// The trailer's first bytes, and its layout version.
-pub const MAGIC: [u8; 8] = *b"OBSERVE1";
+pub const MAGIC: [u8; 8] = *b"OBSERVE2";
 pub const SIZE: usize = size_of::<Observable>();
 
 pub const KIND_SLOTS: u8 = 1;
@@ -54,6 +58,10 @@ pub struct Observable {
     pub round: u64,
     /// The shelf item or table the bet was placed on.
     pub config_id: u64,
+    /// Lamports staked on this play so far, extra balls and doubles included.
+    pub stake: u64,
+    /// Lamports paid back when the play settled; zero until then.
+    pub paid: u64,
     /// The station watching this bet, or zero for nobody.
     pub observer: [u8; 32],
     /// What the station shows, per kind:
@@ -63,9 +71,20 @@ pub struct Observable {
     ///   card count;
     /// - blackjack: `[0]` the box.
     pub result: [u8; 64],
+    /// Where the chips sit, per kind:
+    /// - slots: nothing (the machine's stake is the whole bet);
+    /// - roulette: `[0]` the number of bets, then that many [`BET_SIZE`]-byte bets, each its kind,
+    ///   `a` and `b` as the game takes them and its amount as a little-endian u64;
+    /// - bingo: `[0]` the card count, `[1]` the extra balls bought;
+    /// - blackjack: nothing (the table is public already).
+    pub bet: [u8; 192],
 }
 
-const _: () = assert!(SIZE == 136);
+/// One roulette bet in [`Observable::bet`]: kind, a, b, then the amount.
+pub const BET_SIZE: usize = 11;
+
+const _: () = assert!(SIZE == 344);
+const _: () = assert!(1 + 16 * BET_SIZE <= 192);
 
 impl Observable {
     pub fn new(kind: u8) -> Self {
@@ -182,9 +201,12 @@ mod tests {
         assert_eq!(offset_of!(Observable, generation), 16);
         assert_eq!(offset_of!(Observable, round), 24);
         assert_eq!(offset_of!(Observable, config_id), 32);
-        assert_eq!(offset_of!(Observable, observer), 40);
-        assert_eq!(offset_of!(Observable, result), 72);
-        assert_eq!(SIZE, 136);
+        assert_eq!(offset_of!(Observable, stake), 40);
+        assert_eq!(offset_of!(Observable, paid), 48);
+        assert_eq!(offset_of!(Observable, observer), 56);
+        assert_eq!(offset_of!(Observable, result), 88);
+        assert_eq!(offset_of!(Observable, bet), 152);
+        assert_eq!(SIZE, 344);
     }
 
     #[test]
@@ -196,7 +218,11 @@ mod tests {
         data.extend_from_slice(bytemuck::bytes_of(&trailer));
         assert_eq!(Observable::read(&data), Some(trailer));
         assert_eq!(Observable::read(&data[..672]), None, "a body without a trailer");
-        assert_eq!(Observable::read(&[0; 808]), None);
+        assert_eq!(Observable::read(&[0; 1016]), None);
+        let mut old = data.clone();
+        let at = old.len() - SIZE;
+        old[at..at + 8].copy_from_slice(b"OBSERVE1");
+        assert_eq!(Observable::read(&old), None, "the first layout is not read as this one");
         assert_eq!(Observable::read(&[0; 12]), None, "shorter than a trailer");
     }
 
