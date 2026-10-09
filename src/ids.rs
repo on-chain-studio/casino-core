@@ -22,8 +22,9 @@ pub const PERMISSION_PROGRAM: Pubkey = Pubkey::from_str_const("ACLseoPoyC3cBqoUt
 /// at the VRF program — `vrf::scoped_identity`.
 pub const VRF_PROGRAM: Pubkey = Pubkey::from_str_const("Vrf1RNUjXmQGjmQrQLvJHs9SNkvDJEsRVFPkfSQUwGz");
 
-/// The mainnet ops key: every game's upgrade authority, and so kept private anyway.
-pub const OPS_KEY: Pubkey = Pubkey::from_str_const("2wpqngzMS3CUu6LMaL6M3ykgBGPoXRwP4Ps8TLhx5FZH");
+/// The ops key: every game's upgrade authority, and so kept private anyway. It is the only key the
+/// games that override [`crate::Casino::ADMINS`] with [`OPS_ONLY`] accept for admin instructions.
+pub const OPS_KEY: Pubkey = Pubkey::from_str_const("devkDCABaxVfBw2MVzhU4FtnZeG48p7n2HadUeEKAr5");
 /// The dev key, handled like a hot wallet.
 pub const DEV_KEY: Pubkey = Pubkey::from_str_const("691aFvKMnHXrMSgqk6G8izoCbVZTmkrRcu8xCeMKfPh1");
 
