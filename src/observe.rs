@@ -45,6 +45,10 @@ pub const SETTLED: u8 = 3;
 /// The floor's Publish instruction, by number.
 pub const PUBLISH: u64 = 27;
 
+/// The interval a publish is scheduled with. The scheduler fires a new task at once whatever the
+/// interval, and refuses an interval of zero, so the smallest it takes is as good as none.
+pub const PUBLISH_INTERVAL_MS: u64 = 1;
+
 #[repr(C)]
 #[derive(Pod, Zeroable, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Observable {
@@ -186,7 +190,7 @@ pub fn schedule_publish(
 ) -> ProgramResult {
     let station = Pubkey::new_from_array(*observer);
     let inner = publish_instruction(house.address(), &station, human, play.address());
-    task::schedule(house, house_seeds, magic_context, magic_program, &inner, publish_id(game, play.address()), 0, 1)
+    task::schedule(house, house_seeds, magic_context, magic_program, &inner, publish_id(game, play.address()), PUBLISH_INTERVAL_MS, 1)
 }
 
 #[cfg(test)]
@@ -224,6 +228,12 @@ mod tests {
         old[at..at + 8].copy_from_slice(b"OBSERVE1");
         assert_eq!(Observable::read(&old), None, "the first layout is not read as this one");
         assert_eq!(Observable::read(&[0; 12]), None, "shorter than a trailer");
+    }
+
+    #[test]
+    fn a_publish_is_scheduled_with_an_interval_the_scheduler_accepts() {
+        // MagicBlock's ScheduleTask refuses intervals outside 1..=4294967294 ms.
+        assert!((1..=4_294_967_294).contains(&PUBLISH_INTERVAL_MS));
     }
 
     #[test]
