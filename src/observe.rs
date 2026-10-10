@@ -18,8 +18,10 @@
 //!
 //! The floor also collects what a slots or bingo play pays, so a player is paid whether or not
 //! their page is open: when the result reaches it with no decision left open, and when the player
-//! is booted from the seat. A game whose plays the floor collects schedules its publish with the
-//! [`collect_metas`] after the publish's own accounts.
+//! is booted from the seat. It does so by asking the game to collect, naming no ledger: the game
+//! schedules its own payout, signed by its house's executor, since a task the floor schedules may
+//! not name a game's house ledger. A game whose plays the floor collects schedules its publish
+//! with the [`request_metas`] after the publish's own accounts.
 
 use bytemuck::{Pod, Zeroable};
 
@@ -181,6 +183,21 @@ pub fn publish_instruction(house: &Pubkey, station: &Pubkey, human: &[u8; 32], p
     }
 }
 
+/// What the floor needs, after a publish's own accounts, to ask `game` to collect `human`'s play:
+/// the game's RequestCollect takes these with the publish's play, magic context and magic program,
+/// and schedules the game's own payout. No ledger is named, so the request is the floor's to make.
+/// Accounts: [user, game, house (w)]
+pub fn request_metas(game: &Pubkey, house: &Pubkey, human: &Pubkey) -> [AccountMeta; REQUEST_ACCOUNTS] {
+    [
+        AccountMeta::new_readonly(*human, false),
+        AccountMeta::new_readonly(*game, false),
+        AccountMeta::new(*house, false),
+    ]
+}
+
+/// How many accounts [`request_metas`] names.
+pub const REQUEST_ACCOUNTS: usize = 3;
+
 /// What the floor needs, after a publish's own accounts or a seat timer's, to collect `human`'s
 /// play at `game` itself: the game's collect, with the floor's house as its consenter, then the
 /// vault's settle of the receipt it makes. `house` is the game's house and `analytics` its
@@ -188,6 +205,7 @@ pub fn publish_instruction(house: &Pubkey, station: &Pubkey, human: &[u8; 32], p
 /// makes and settles it in one instruction.
 /// Accounts: [user, game, house (w), receipt (w), ephemeral_vault (w), vault_program,
 ///            house_ledger (w), vault_authority, player_ledger (w), session_store, analytics (w)]
+#[deprecated(note = "a floor task may not name a game's house ledger; use request_metas")]
 pub fn collect_metas(game: &Pubkey, house: &Pubkey, human: &Pubkey, analytics: &Pubkey) -> [AccountMeta; COLLECT_ACCOUNTS] {
     [
         AccountMeta::new_readonly(*human, false),
@@ -231,8 +249,18 @@ pub fn schedule_publish(
     task::schedule(house, house_seeds, magic_context, magic_program, &inner, publish_id(game, play.address()), PUBLISH_INTERVAL_MS, 1)
 }
 
-/// As [`schedule_publish`], with the floor's [`collect_metas`] for the play after the publish's
-/// own accounts, so the floor can collect it when the result lands. The play is writable here.
+/// The [`publish_instruction`] with the [`request_metas`] after it and the play writable: the
+/// floor's RequestCollect CPI names the play writable, which it can only be if it arrived so.
+pub fn publish_collecting_instruction(game: &Pubkey, house: &Pubkey, station: &Pubkey, human: &[u8; 32], play: &Pubkey) -> Instruction {
+    let mut inner = publish_instruction(house, station, human, play);
+    inner.accounts[3].is_writable = true;
+    inner.accounts.extend(request_metas(game, house, &Pubkey::new_from_array(*human)));
+    inner
+}
+
+/// As [`schedule_publish`], with the [`request_metas`] for the play after the publish's own
+/// accounts, so the floor can ask the game to collect it when the result lands. The play is
+/// writable here.
 #[allow(clippy::too_many_arguments)]
 pub fn schedule_publish_collecting(
     game: &Pubkey,
@@ -243,14 +271,9 @@ pub fn schedule_publish_collecting(
     play: &AccountInfo,
     observer: &[u8; 32],
     human: &[u8; 32],
-    analytics: &Pubkey,
 ) -> ProgramResult {
     let station = Pubkey::new_from_array(*observer);
-    let mut inner = publish_instruction(house.address(), &station, human, play.address());
-    // The collect's callback marks the play collected, and the vault passes it on only as
-    // writable as it arrived.
-    inner.accounts[3].is_writable = true;
-    inner.accounts.extend(collect_metas(game, house.address(), &Pubkey::new_from_array(*human), analytics));
+    let inner = publish_collecting_instruction(game, house.address(), &station, human, play.address());
     task::schedule(house, house_seeds, magic_context, magic_program, &inner, publish_id(game, play.address()), PUBLISH_INTERVAL_MS, 1)
 }
 
@@ -276,6 +299,30 @@ mod tests {
     }
 
     #[test]
+    fn a_collect_request_names_no_ledger() {
+        let [game, house, human] = [1u8, 2, 3].map(|b| Pubkey::new_from_array([b; 32]));
+        let metas = request_metas(&game, &house, &human);
+        let keys: Vec<_> = metas.iter().map(|m| (m.pubkey, m.is_signer, m.is_writable)).collect();
+        assert_eq!(keys, vec![(human, false, false), (game, false, false), (house, false, true)]);
+        assert!(!keys.iter().any(|(k, ..)| *k == vault::ledger(&house) || *k == vault::ledger(&human)));
+    }
+
+    #[test]
+    fn a_collecting_publish_carries_the_request_and_a_writable_play() {
+        let [game, house, station, play] = [1u8, 2, 3, 5].map(|b| Pubkey::new_from_array([b; 32]));
+        let human = [4; 32];
+        let ix = publish_collecting_instruction(&game, &house, &station, &human, &play);
+        let plain = publish_instruction(&house, &station, &human, &play);
+        assert_eq!(ix.accounts.len(), plain.accounts.len() + REQUEST_ACCOUNTS);
+        assert_eq!(ix.data, plain.data);
+        assert!(ix.accounts[3].is_writable && ix.accounts[3].pubkey == play);
+        let tail: Vec<_> = ix.accounts[7..].iter().map(|m| (m.pubkey, m.is_signer, m.is_writable)).collect();
+        let want: Vec<_> = request_metas(&game, &house, &Pubkey::new_from_array(human)).iter().map(|m| (m.pubkey, m.is_signer, m.is_writable)).collect();
+        assert_eq!(tail, want);
+    }
+
+    #[test]
+    #[allow(deprecated)]
     fn the_floor_collects_with_its_own_receipt_and_the_player_s_ledger() {
         let [game, house, human, analytics] = [1u8, 2, 3, 4].map(|b| Pubkey::new_from_array([b; 32]));
         let metas = collect_metas(&game, &house, &human, &analytics);
