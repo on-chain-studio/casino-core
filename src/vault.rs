@@ -31,6 +31,12 @@ pub fn ledger(owner: &Pubkey) -> Pubkey {
     Pubkey::find_program_address(&[b"ledger", owner.as_ref()], &VAULT_PROGRAM).0
 }
 
+/// `["session", human]` in the vault program: the store of the session keys a wallet has let act
+/// for it.
+pub fn session_store(human: &Pubkey) -> Pubkey {
+    Pubkey::find_program_address(&[b"session", human.as_ref()], &VAULT_PROGRAM).0
+}
+
 /// Fixed offset of slot-0 SOL in a vault ledger (HEADER 116 + slot-0 mint 32). Couples to the
 /// vault's layout: a header change there silently returns a wrong pot rather than failing.
 const SOL_AMOUNT_AT: usize = 116 + 32;

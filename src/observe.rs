@@ -15,12 +15,17 @@
 //! callback then schedules one [`PUBLISH`] on the floor, paid by the game's house: the floor's
 //! cue to copy the result onto the station. A bet without a station clears the observer, so a
 //! player who has left a station stops being published.
+//!
+//! The floor also collects what a slots or bingo play pays, so a player is paid whether or not
+//! their page is open: when the result reaches it with no decision left open, and when the player
+//! is booted from the seat. A game whose plays the floor collects schedules its publish with the
+//! [`collect_metas`] after the publish's own accounts.
 
 use bytemuck::{Pod, Zeroable};
 
 use crate::chain::*;
-use crate::ids::{CRANK_PROGRAM, FLOOR, FLOOR_HOUSE, MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID};
-use crate::task;
+use crate::ids::{CRANK_PROGRAM, EPHEMERAL_VAULT_ID, FLOOR, FLOOR_HOUSE, MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID, VAULT_AUTHORITY, VAULT_PROGRAM};
+use crate::{receipt, task, vault};
 use crate::vrf::SerializableAccountMeta;
 
 /// The trailer's first bytes, and its layout version.
@@ -42,6 +47,11 @@ pub const RESULT: u8 = 2;
 /// Paid out.
 pub const SETTLED: u8 = 3;
 
+/// In [`Observable::flags`]: the player still has a decision to make that changes what the play
+/// pays — bingo's extra ball on offer. The floor collects a result at once only without it; a boot
+/// collects the play as it stands.
+pub const FLAG_DECIDING: u8 = 1;
+
 /// The floor's Publish instruction, by number.
 pub const PUBLISH: u64 = 27;
 
@@ -55,7 +65,9 @@ pub struct Observable {
     pub magic: [u8; 8],
     pub kind: u8,
     pub status: u8,
-    pub _pad: [u8; 6],
+    /// [`FLAG_DECIDING`], or nothing.
+    pub flags: u8,
+    pub _pad: [u8; 5],
     /// The game's own bet counter. Private, like the account it sits in: the floor compares it
     /// but never copies it anywhere public, where a lifetime count would fingerprint a player.
     pub generation: u64,
@@ -169,6 +181,32 @@ pub fn publish_instruction(house: &Pubkey, station: &Pubkey, human: &[u8; 32], p
     }
 }
 
+/// What the floor needs, after a publish's own accounts or a seat timer's, to collect `human`'s
+/// play at `game` itself: the game's collect, with the floor's house as its consenter, then the
+/// vault's settle of the receipt it makes. `house` is the game's house and `analytics` its
+/// analytics account. The floor's own receipt at the game is keyed to the floor's house, which
+/// makes and settles it in one instruction.
+/// Accounts: [user, game, house (w), receipt (w), ephemeral_vault (w), vault_program,
+///            house_ledger (w), vault_authority, player_ledger (w), session_store, analytics (w)]
+pub fn collect_metas(game: &Pubkey, house: &Pubkey, human: &Pubkey, analytics: &Pubkey) -> [AccountMeta; COLLECT_ACCOUNTS] {
+    [
+        AccountMeta::new_readonly(*human, false),
+        AccountMeta::new_readonly(*game, false),
+        AccountMeta::new(*house, false),
+        AccountMeta::new(receipt::address(game, &FLOOR_HOUSE), false),
+        AccountMeta::new(EPHEMERAL_VAULT_ID, false),
+        AccountMeta::new_readonly(VAULT_PROGRAM, false),
+        AccountMeta::new(vault::ledger(house), false),
+        AccountMeta::new_readonly(VAULT_AUTHORITY, false),
+        AccountMeta::new(vault::ledger(human), false),
+        AccountMeta::new_readonly(vault::session_store(human), false),
+        AccountMeta::new(*analytics, false),
+    ]
+}
+
+/// How many accounts [`collect_metas`] names.
+pub const COLLECT_ACCOUNTS: usize = 11;
+
 /// The task id a play's publish runs under: one per play account, so a newer result replaces a
 /// publish still waiting to fire.
 pub fn publish_id(game: &Pubkey, play: &Pubkey) -> u64 {
@@ -193,6 +231,29 @@ pub fn schedule_publish(
     task::schedule(house, house_seeds, magic_context, magic_program, &inner, publish_id(game, play.address()), PUBLISH_INTERVAL_MS, 1)
 }
 
+/// As [`schedule_publish`], with the floor's [`collect_metas`] for the play after the publish's
+/// own accounts, so the floor can collect it when the result lands. The play is writable here.
+#[allow(clippy::too_many_arguments)]
+pub fn schedule_publish_collecting(
+    game: &Pubkey,
+    house: &AccountInfo,
+    house_seeds: &[&[u8]],
+    magic_context: &AccountInfo,
+    magic_program: &AccountInfo,
+    play: &AccountInfo,
+    observer: &[u8; 32],
+    human: &[u8; 32],
+    analytics: &Pubkey,
+) -> ProgramResult {
+    let station = Pubkey::new_from_array(*observer);
+    let mut inner = publish_instruction(house.address(), &station, human, play.address());
+    // The collect's callback marks the play collected, and the vault passes it on only as
+    // writable as it arrived.
+    inner.accounts[3].is_writable = true;
+    inner.accounts.extend(collect_metas(game, house.address(), &Pubkey::new_from_array(*human), analytics));
+    task::schedule(house, house_seeds, magic_context, magic_program, &inner, publish_id(game, play.address()), PUBLISH_INTERVAL_MS, 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,6 +263,7 @@ mod tests {
     fn the_trailer_layout_is_wire_format() {
         assert_eq!(offset_of!(Observable, kind), 8);
         assert_eq!(offset_of!(Observable, status), 9);
+        assert_eq!(offset_of!(Observable, flags), 10);
         assert_eq!(offset_of!(Observable, generation), 16);
         assert_eq!(offset_of!(Observable, round), 24);
         assert_eq!(offset_of!(Observable, config_id), 32);
@@ -211,6 +273,20 @@ mod tests {
         assert_eq!(offset_of!(Observable, result), 88);
         assert_eq!(offset_of!(Observable, bet), 152);
         assert_eq!(SIZE, 344);
+    }
+
+    #[test]
+    fn the_floor_collects_with_its_own_receipt_and_the_player_s_ledger() {
+        let [game, house, human, analytics] = [1u8, 2, 3, 4].map(|b| Pubkey::new_from_array([b; 32]));
+        let metas = collect_metas(&game, &house, &human, &analytics);
+        let keys: Vec<Pubkey> = metas.iter().map(|m| m.pubkey).collect();
+        assert_eq!(keys, vec![
+            human, game, house, receipt::address(&game, &FLOOR_HOUSE), EPHEMERAL_VAULT_ID, VAULT_PROGRAM,
+            vault::ledger(&house), VAULT_AUTHORITY, vault::ledger(&human), vault::session_store(&human), analytics,
+        ]);
+        assert!(metas.iter().all(|m| !m.is_signer), "the floor signs as its house, never through the task");
+        assert_eq!(metas.iter().filter(|m| m.is_writable).count(), 6);
+        assert_eq!(VAULT_AUTHORITY, Pubkey::find_program_address(&[], &VAULT_PROGRAM).0);
     }
 
     #[test]
