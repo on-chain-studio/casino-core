@@ -232,7 +232,7 @@ pub fn schedule_publish(
 }
 
 /// As [`schedule_publish`], with the floor's [`collect_metas`] for the play after the publish's
-/// own accounts, so the floor can collect it when the result lands.
+/// own accounts, so the floor can collect it when the result lands. The play is writable here.
 #[allow(clippy::too_many_arguments)]
 pub fn schedule_publish_collecting(
     game: &Pubkey,
@@ -247,6 +247,9 @@ pub fn schedule_publish_collecting(
 ) -> ProgramResult {
     let station = Pubkey::new_from_array(*observer);
     let mut inner = publish_instruction(house.address(), &station, human, play.address());
+    // The collect's callback marks the play collected, and the vault passes it on only as
+    // writable as it arrived.
+    inner.accounts[3].is_writable = true;
     inner.accounts.extend(collect_metas(game, house.address(), &Pubkey::new_from_array(*human), analytics));
     task::schedule(house, house_seeds, magic_context, magic_program, &inner, publish_id(game, play.address()), PUBLISH_INTERVAL_MS, 1)
 }
