@@ -22,18 +22,23 @@ pub const PERMISSION_PROGRAM: Pubkey = Pubkey::from_str_const("ACLseoPoyC3cBqoUt
 /// at the VRF program — `vrf::scoped_identity`.
 pub const VRF_PROGRAM: Pubkey = Pubkey::from_str_const("Vrf1RNUjXmQGjmQrQLvJHs9SNkvDJEsRVFPkfSQUwGz");
 
-/// The ops key: every game's upgrade authority, and so kept private anyway. It is the only key the
-/// games that override [`crate::Casino::ADMINS`] with [`OPS_ONLY`] accept for admin instructions.
+/// The devnet ops key: every game's devnet upgrade authority, and so kept private anyway.
 pub const OPS_KEY: Pubkey = Pubkey::from_str_const("devkDCABaxVfBw2MVzhU4FtnZeG48p7n2HadUeEKAr5");
+/// The casino admin: the live games' mainnet upgrade authority and admin. Never removed from the
+/// admin sets — dropping it locks mainnet out of its own games.
+pub const CASINO_ADMIN: Pubkey = Pubkey::from_str_const("2wpqngzMS3CUu6LMaL6M3ykgBGPoXRwP4Ps8TLhx5FZH");
 /// The dev key, handled like a hot wallet.
 pub const DEV_KEY: Pubkey = Pubkey::from_str_const("691aFvKMnHXrMSgqk6G8izoCbVZTmkrRcu8xCeMKfPh1");
 
 /// Every key allowed to sign admin instructions, unless a game says otherwise by overriding
-/// [`crate::Casino::ADMINS`]: the dev key and the ops key. The games that have moved to the ops key
-/// alone — the dev key may read their books but never move or reprice anything — override it with
-/// [`OPS_ONLY`].
-pub const ADMINS: [Pubkey; 2] = [DEV_KEY, OPS_KEY];
-pub const OPS_ONLY: [Pubkey; 1] = [OPS_KEY];
+/// [`crate::Casino::ADMINS`]: the dev key and both ops keys. The games that have moved to the ops
+/// keys alone — the dev key may read their books but never move or reprice anything — override it
+/// with [`OPS_ONLY`].
+///
+/// One list serves both clusters: the devnet ops key is admin on mainnet too, and the casino
+/// admin on devnet, rather than the build choosing a key per cluster.
+pub const ADMINS: [Pubkey; 3] = [DEV_KEY, OPS_KEY, CASINO_ADMIN];
+pub const OPS_ONLY: [Pubkey; 2] = [OPS_KEY, CASINO_ADMIN];
 
 /// The casino floor ("private casino"): where avatars walk, and the stations they sit at to play
 /// any game here. Games list it as a caller and as a member of every private account it reads.
