@@ -1,7 +1,7 @@
 # Referrals
 
-Design, not built. Scratch cards and slots first, through one shared part in casino-core; any
-other game takes the same part later.
+Built for scratch cards and slots (devnet 2026-10-25, tag `devnet-2026-10-25` in both), through
+one shared part in casino-core (`src/referral.rs`); any other game takes the same part later.
 
 ## The rules
 
@@ -76,8 +76,26 @@ casino-core owns the rules, so neither game re-implements them:
   player's section (`["card", referrer]`, `["spin", referrer]`), so the client never passes it.
   The callback calls `credit` with `cut(stake)` on that account. The money itself stays in the
   house ledger until claimed.
-- **Claim (new instruction):** the referrer, or their session key, claims what is owed in that
-  game. One claim per game.
+- **Claim:** `ClaimReferral` names no ledger, so anyone may send it; it schedules the house's
+  `PayReferral` task, which settles what is owed into the referrer's own ledger. A top-level game
+  instruction may not touch the house ledger on the TEE, which is why the payout is a task. One
+  claim per game.
+- **A referrer from before referrals:** their account is grown to the layout by their first
+  credit, the house sponsoring the rent, so no credit waits on their own next bet.
+- **Slots pays only SOL stakes a cut**, since `owed` is in lamports; every machine is SOL today.
+
+| | scratch | slots |
+|---|---|---|
+| CreditReferral (task) | 35 | 29 |
+| ClaimReferral | 36 | 30 |
+| PayReferral (task) | 37 | 31 |
+| GrowAnalytics (admin, basenet) | 38 | 32 |
+| player account | 1480 bytes (1160 at v2 terms) | 1080 bytes |
+| counters at | 944 | 920 |
+
+The bet's optional referrer is the last argument of `RequestPurchase` / `RequestBet` and rides the
+receipt into the settle callback; a client that never sends one is read exactly as before. A
+settle for a referred account must name the magic context after its own accounts.
 
 ## Analytics
 
@@ -111,7 +129,8 @@ carry-over rules above when it creates an account.
 - Every bet already write-locks the house, so the referrer's account adds no new bottleneck.
 - The referrer can work out what their players bet, not who they are. Accepted.
 
-## Open before building
+## Compute
 
-- **Compute:** scheduling the credit adds to each settle, inside the 200k CU limit. Measure on
-  scratch's and slots' heaviest settle paths before committing to the shape.
+Measured in Mollusk, stand-ins included: a referred first bet 24,799 CU (slots) and 26,059
+(scratch), against 18,020 and 16,332 unreferred; the credit 7–12k, growing an account 12–15k; the
+payout 16–19k. All far inside 200k.
