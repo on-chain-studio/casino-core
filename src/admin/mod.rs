@@ -11,6 +11,7 @@ pub mod authorize_treasury;
 pub mod set_privacy;
 pub mod withdraw_house;
 pub mod grow_config;
+pub mod grow_analytics;
 pub mod close_player_account;
 
 pub use delegation::{Delegate, RequestUndelegation, Undelegate};
@@ -22,6 +23,7 @@ pub use authorize_treasury::AuthorizeTreasury;
 pub use set_privacy::SetPrivacy;
 pub use withdraw_house::WithdrawHouse;
 pub use grow_config::GrowConfig;
+pub use grow_analytics::GrowAnalytics;
 pub use close_player_account::close_player_account;
 
 pub mod add_caller;

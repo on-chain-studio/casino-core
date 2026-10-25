@@ -44,6 +44,8 @@ pub mod permission;
 #[cfg(feature = "program")]
 pub mod receipt;
 #[cfg(feature = "program")]
+pub mod referral;
+#[cfg(feature = "program")]
 pub mod shelf;
 #[cfg(feature = "program")]
 pub mod task;
