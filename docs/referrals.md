@@ -82,6 +82,9 @@ casino-core owns the rules, so neither game re-implements them:
   claim per game.
 - **A referrer from before referrals:** their account is grown to the layout by their first
   credit, the house sponsoring the rent, so no credit waits on their own next bet.
+- **What is owed is paid before an account closes.** It lives on the referrer's own account, so
+  the admin's close refuses with `StillOwed` while anything is owed; `close-spin` / `close-card`
+  then send the claim, and close on their next run. Players cannot close their accounts at all.
 - **Slots pays only SOL stakes a cut**, since `owed` is in lamports; every machine is SOL today.
 
 | | scratch | slots |
