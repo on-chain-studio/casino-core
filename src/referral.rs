@@ -24,7 +24,7 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::chain::*;
 use crate::ids::VAULT_PROGRAM;
-use crate::ids::{MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID};
+use crate::ids::{EPHEMERAL_VAULT_ID, MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID};
 use crate::{observe, task, vault, CoreError};
 
 /// The section's first bytes, and its layout version.
@@ -197,8 +197,11 @@ pub fn credit_id(game: &Pubkey, play: &Pubkey, generation: u64) -> u64 {
     task::id(&[game.as_ref(), b"refer", play.as_ref(), &generation.to_le_bytes()])
 }
 
-/// The game's credit callback, as its house schedules it.
-/// Accounts: [executor(house) (s), house, referrer's account (w), analytics (w)]
+/// The game's credit callback, as its house schedules it. It carries what growing the referrer's
+/// account takes: a referrer whose account is from before referrals is grown to the layout by
+/// their first credit, the house sponsoring the rent, rather than missing it.
+/// Accounts: [executor(house) (s), house (w), referrer's account (w), analytics (w),
+/// ephemeral vault (w), magic program]
 /// Data: the instruction number, then the amount.
 pub fn credit_instruction(game: &Pubkey, house: &Pubkey, account: &Pubkey, analytics: &Pubkey, number: u64, amount: u64) -> Instruction {
     let mut data = number.to_le_bytes().to_vec();
@@ -207,9 +210,11 @@ pub fn credit_instruction(game: &Pubkey, house: &Pubkey, account: &Pubkey, analy
         program_id: *game,
         accounts: vec![
             AccountMeta::new_readonly(observe::executor(house), true),
-            AccountMeta::new_readonly(*house, false),
+            AccountMeta::new(*house, false),
             AccountMeta::new(*account, false),
             AccountMeta::new(*analytics, false),
+            AccountMeta::new(EPHEMERAL_VAULT_ID, false),
+            AccountMeta::new_readonly(MAGIC_PROGRAM_ID, false),
         ],
         data,
     }
