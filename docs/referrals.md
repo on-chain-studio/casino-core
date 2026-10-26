@@ -155,12 +155,21 @@ arcade-analytics decodes the four fields per game and cluster and shows a Referr
 
 - **The link:** `https://arcade.on-chain.studio/?ref=<code>`, the code being one of the player's
   own accounts. Shown only once the player has one.
-- **Entering a referrer:** a "Who referred you?" popup in the lobby, pre-filled from a deep link
-  or a referral link on the clipboard, or pasted; and the same field in the Referral section of
-  the options, for a player with accounts but no link. The client refuses the player's own codes
-  and a code whose owner has no vault ledger; the code goes with the next purchase.
-- **The Referral section:** the link, the referrer, what is owed and earned per game, and a claim
-  button per game.
+- **Entering a referrer:** a referral link the client was opened with (`?ref=`, or a deep link
+  into the app) is kept on the device; otherwise the field in the Referral section, pre-filled
+  from a referral link on the clipboard (the arcade's site copies it on the way to the store).
+  No popup. The client refuses the player's own codes; whether the code's owner has an account
+  is the program's check, since a code hides its wallet. While a game is not linked, every
+  purchase there carries the code and the program checks again, so a referrer whose account
+  could not take the link yet is linked once it can.
+- **The Referral section:** the link, the referrer, and one row of what is earned and owed across
+  the games, with one claim that asks each game's house in turn.
+- **Clients send the magic context on every settle** from now on; the mainnet programs before
+  referrals ignore it. They are released first, and the programs follow once players have them.
+  `https://arcade.on-chain.studio/app.json` holds one minimum build per cluster
+  (`{"mainnet": 120, "devnet": 118}`) for the app and both web bundles, which share one build
+  counter; a client below it, or one that gets no answer at all, is blocked with Update or Try
+  again. A site without the file holds no minimum.
 
 ## Settled
 
