@@ -125,7 +125,7 @@ casino-core owns the rules, so neither game re-implements them:
 | ClaimReferral | 36 | 30 |
 | PayReferral (task) | 37 | 31 |
 | GrowAnalytics (admin, basenet) | 38 | 32 |
-| player account | 1480 bytes (1160 at v2 terms) | 1080 bytes |
+| player account | 1480 bytes | 1080 bytes |
 | counters at | 944 | 920 |
 
 The bet's optional code is the last argument of `RequestPurchase` / `RequestBet` and rides the
