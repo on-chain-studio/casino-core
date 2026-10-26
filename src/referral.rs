@@ -174,6 +174,13 @@ pub fn count_player(counters: Option<&mut Counters>) {
     c.players_unreferred = c.players_unreferred.saturating_add(1);
 }
 
+/// Takes a closed account's player off the count it was on: referred if linked, unreferred if not.
+pub fn uncount_player(counters: Option<&mut Counters>, section: &Referral) {
+    let Some(c) = counters else { return };
+    let slot = if section.referrer().is_some() { &mut c.players_referred } else { &mut c.players_unreferred };
+    *slot = slot.saturating_sub(1);
+}
+
 /// The wallet a referral code belongs to, unless it is no one or the player themselves: the
 /// code's own bytes at [`OWNER_AT`]. Which program owns the code does not matter: an account that
 /// lies about its owner names a wallet, which is all a code ever does.

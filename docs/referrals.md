@@ -111,8 +111,13 @@ casino-core owns the rules, so neither game re-implements them:
   `PayReferral` task, which settles what is owed into the referrer's own ledger. A top-level game
   instruction may not touch the house ledger on the TEE, which is why the payout is a task. One
   claim per game.
-- **A referrer from before referrals:** their account is grown to the layout by their first
-  credit, the house sponsoring the rent, so no credit waits on their own next bet.
+- **A referrer whose account is of an earlier layout:** the credit brings it to the current one
+  first, the house sponsoring the rent, so no credit waits on their own next bet and a link is only
+  written to an account that can hold its credits. Layouts that only grew at the end grow in place;
+  older ones are rewritten once their play is collected, keeping the generation. An old layout
+  still in play is left alone, unlinked, and the next stake tries again.
+- **Closing an account** (admin) takes its player off the referred or unreferred count, so a player
+  who comes back is counted once.
 - **What is owed is paid before an account closes.** It lives on the referrer's own account, so
   the admin's close refuses with `StillOwed` while anything is owed; `close-spin` / `close-card`
   then send the claim, and close on their next run. Players cannot close their accounts at all.
