@@ -6,17 +6,22 @@
 //! the same [`Counters`] to its analytics. Where each sits is the game's own business; this module
 //! holds the rules, so no game re-implements them:
 //!
-//! - The referrer is locked when the player account is created ([`Referral::new`]), from the
-//!   optional [`Referrer`] that rode the bet's receipt. An account grown to the new layout gets
-//!   none: a player who already had an account cannot be referred in it.
-//! - When a referred player's stake is paid in, the game schedules [`credit_instruction`] as a task
-//!   the house pays for. The game derives the referrer's account itself; the client never names it.
+//! - A link is the referrer's player account in *this* game, stored in the player's section. A
+//!   referral code is a referrer's player account in *any* game: the account's address hides its
+//!   owner, and every participating game keeps that owner at [`OWNER_AT`], so any game can find
+//!   its own account for them.
+//! - A bet by a linked player schedules [`credit_instruction`] on the linked account. A bet by an
+//!   unlinked player that names a code ([`Referrer`]) schedules [`link_instruction`] instead: it
+//!   reads the code's owner and schedules the same credit on that owner's account here, carrying
+//!   the player's account, so the credit writes the link only if the referrer's account exists.
+//!   The client never names the referrer's account, and nothing is linked to an account that is
+//!   not there.
 //! - The money stays in the house ledger until the referrer claims: the game schedules
 //!   [`pay_instruction`], which settles what is owed into the referrer's vault ledger. It is never
 //!   paid at the stake itself, since the referrer's ledger may be closed or delegated elsewhere.
 //!
-//! Both tasks are signed by the house's executor, so only a task the house scheduled can credit
-//! or pay; [`require_executor`] is the check.
+//! Every task is signed by the house's executor, so only a task the house scheduled can link,
+//! credit or pay; [`require_executor`] is the check.
 
 use borsh::io::{ErrorKind, Read, Result as IoResult, Write};
 use borsh::{BorshDeserialize, BorshSerialize};
@@ -34,18 +39,23 @@ pub const SIZE: usize = size_of::<Referral>();
 /// What a referrer earns of each stake, in basis points.
 pub const CUT_BP: u64 = 100;
 
-/// The interval both tasks are scheduled with: the scheduler fires a new task at once whatever
+/// The interval every task is scheduled with: the scheduler fires a new task at once whatever
 /// the interval, and refuses zero.
 pub const TASK_MS: u64 = 1;
+
+/// Where every participating game's player account keeps its owner's wallet, after its
+/// discriminator and version. It is what makes one game's account a code for every other.
+pub const OWNER_AT: usize = 16;
 
 #[repr(C)]
 #[derive(Pod, Zeroable, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Referral {
     pub magic:    [u8; 8],
-    /// The referrer's wallet; zero for none. Set once, when the account is created.
+    /// The referrer's player account in this game; zero for none. Written once, by the credit
+    /// that links it.
     pub referrer: [u8; 32],
-    /// Unix time the referrer was locked; 0 for none. The client carries the earliest referrer
-    /// across a player's games by it.
+    /// Unix time the link was written; 0 for none. The client carries the earliest link across
+    /// a player's games by it.
     pub since:    i64,
     /// Lamports earned as a referrer and not yet paid.
     pub owed:     u64,
@@ -56,17 +66,28 @@ pub struct Referral {
 const _: () = assert!(SIZE == 64);
 
 impl Referral {
-    /// The section a new account starts with. A referrer naming the player themselves, or none,
-    /// leaves the player unreferred.
-    pub fn new(referrer: Option<&[u8; 32]>, player: &[u8; 32], now: i64) -> Self {
-        match referrer {
-            Some(r) if r != player && *r != [0u8; 32] => Self { magic: MAGIC, referrer: *r, since: now, ..Self::zeroed() },
-            _ => Self { magic: MAGIC, ..Self::zeroed() },
-        }
+    /// Every account starts unlinked; only a credit links it.
+    pub fn unlinked() -> Self {
+        Self { magic: MAGIC, ..Self::zeroed() }
     }
 
     pub fn referrer(&self) -> Option<Pubkey> {
         (self.referrer != [0u8; 32]).then(|| Pubkey::new_from_array(self.referrer))
+    }
+
+    /// Links `account`, unless already linked. Whether a credit for `account` may land here:
+    /// linked now, or linked to it before.
+    pub fn link(&mut self, account: &Pubkey, now: i64, counters: Option<&mut Counters>) -> bool {
+        if self.referrer == [0u8; 32] {
+            self.referrer = account.to_bytes();
+            self.since = now;
+            if let Some(c) = counters {
+                c.players_unreferred = c.players_unreferred.saturating_sub(1);
+                c.players_referred = c.players_referred.saturating_add(1);
+            }
+            return true;
+        }
+        self.referrer == account.to_bytes()
     }
 
     /// The section at `at`, if one is there.
@@ -88,8 +109,9 @@ pub fn cut(stake: u64) -> u64 {
     (stake as u128 * CUT_BP as u128 / 10_000) as u64
 }
 
-/// An optional referrer as the last argument of a bet: absent, the instruction reads exactly as
-/// it did before referrals, so a client that never sends one keeps working unchanged.
+/// An optional referral code as the last argument of a bet: the referrer's player account in any
+/// game. Absent, the instruction reads exactly as it did before referrals, so a client that never
+/// sends one keeps working unchanged.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Referrer(pub Option<[u8; 32]>);
 
@@ -127,9 +149,9 @@ impl Referrer {
 #[repr(C)]
 #[derive(Pod, Zeroable, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Counters {
-    /// Accounts created with a referrer.
+    /// Accounts linked to a referrer.
     pub players_referred:   u64,
-    /// Accounts created without one, and existing accounts grown to the referral layout.
+    /// Accounts created, or grown to the referral layout, and not linked since.
     pub players_unreferred: u64,
     /// Credited and not yet paid: a liability the house float has to cover.
     pub owed:               u64,
@@ -145,11 +167,19 @@ pub fn counters(data: &mut [u8], at: usize) -> Option<&mut Counters> {
     bytemuck::try_from_bytes_mut(data.get_mut(at..at + COUNTERS_SIZE)?).ok()
 }
 
-/// Counts a player at their account's creation, or at its growth to the referral layout.
-pub fn count_player(counters: Option<&mut Counters>, referred: bool) {
+/// Counts a player, unreferred, at their account's creation or its growth to the referral layout;
+/// [`Referral::link`] moves them over.
+pub fn count_player(counters: Option<&mut Counters>) {
     let Some(c) = counters else { return };
-    let slot = if referred { &mut c.players_referred } else { &mut c.players_unreferred };
-    *slot = slot.saturating_add(1);
+    c.players_unreferred = c.players_unreferred.saturating_add(1);
+}
+
+/// The wallet a referral code belongs to, unless it is no one or the player themselves: the
+/// code's own bytes at [`OWNER_AT`]. Which program owns the code does not matter: an account that
+/// lies about its owner names a wallet, which is all a code ever does.
+pub fn code_owner(code: &[u8], player: &[u8; 32]) -> Option<[u8; 32]> {
+    let owner: [u8; 32] = code.get(OWNER_AT..OWNER_AT + 32)?.try_into().ok()?;
+    (owner != [0u8; 32] && owner != *player).then_some(owner)
 }
 
 /// Credits `amount` to a referrer: their section, and the game's totals.
@@ -199,28 +229,32 @@ pub fn credit_id(game: &Pubkey, play: &Pubkey, generation: u64) -> u64 {
 
 /// The game's credit callback, as its house schedules it. It carries what growing the referrer's
 /// account takes: a referrer whose account is from before referrals is grown to the layout by
-/// their first credit, the house sponsoring the rent, rather than missing it.
+/// their first credit, the house sponsoring the rent, rather than missing it. A credit that links
+/// also names the player's account, which it links to the referrer's if that exists.
 /// Accounts: [executor(house) (s), house (w), referrer's account (w), analytics (w),
-/// ephemeral vault (w), magic program]
+/// ephemeral vault (w), magic program, player's account (w)?]
 /// Data: the instruction number, then the amount.
-pub fn credit_instruction(game: &Pubkey, house: &Pubkey, account: &Pubkey, analytics: &Pubkey, number: u64, amount: u64) -> Instruction {
+pub fn credit_instruction(
+    game: &Pubkey, house: &Pubkey, account: &Pubkey, analytics: &Pubkey, number: u64, amount: u64, link: Option<&Pubkey>,
+) -> Instruction {
     let mut data = number.to_le_bytes().to_vec();
     data.extend_from_slice(&amount.to_le_bytes());
-    Instruction {
-        program_id: *game,
-        accounts: vec![
-            AccountMeta::new_readonly(observe::executor(house), true),
-            AccountMeta::new(*house, false),
-            AccountMeta::new(*account, false),
-            AccountMeta::new(*analytics, false),
-            AccountMeta::new(EPHEMERAL_VAULT_ID, false),
-            AccountMeta::new_readonly(MAGIC_PROGRAM_ID, false),
-        ],
-        data,
+    let mut accounts = vec![
+        AccountMeta::new_readonly(observe::executor(house), true),
+        AccountMeta::new(*house, false),
+        AccountMeta::new(*account, false),
+        AccountMeta::new(*analytics, false),
+        AccountMeta::new(EPHEMERAL_VAULT_ID, false),
+        AccountMeta::new_readonly(MAGIC_PROGRAM_ID, false),
+    ];
+    if let Some(play) = link {
+        accounts.push(AccountMeta::new(*play, false));
     }
+    Instruction { program_id: *game, accounts, data }
 }
 
-/// Schedules the credit of `cut(stake)` to the referrer's `account`, paid by the house.
+/// Schedules the credit of `cut(stake)` to the referrer's `account`, paid by the house; with
+/// `link`, also linking that player's account to it, which is worth a task even at no cut.
 #[allow(clippy::too_many_arguments)]
 pub fn schedule_credit(
     game: &Pubkey,
@@ -233,14 +267,99 @@ pub fn schedule_credit(
     account: &Pubkey,
     analytics: &Pubkey,
     number: u64,
-    stake: u64,
+    amount: u64,
+    link: bool,
 ) -> ProgramResult {
-    let amount = cut(stake);
-    if amount == 0 {
+    if amount == 0 && !link {
         return Ok(());
     }
-    let credit = credit_instruction(game, house.address(), account, analytics, number, amount);
+    let credit = credit_instruction(game, house.address(), account, analytics, number, amount, link.then_some(play));
     task::schedule(house, house_seeds, magic_context, magic_program, &credit, credit_id(game, play, generation), TASK_MS, 1)
+}
+
+/// The link for one stake, beside its credit: the two never replace each other.
+pub fn link_id(game: &Pubkey, play: &Pubkey, generation: u64) -> u64 {
+    task::id(&[game.as_ref(), b"refer-link", play.as_ref(), &generation.to_le_bytes()])
+}
+
+/// The game's link callback, as its house schedules it for an unlinked player who named a code.
+/// Accounts: [executor(house) (s), house (w), code, player's account, magic context (w),
+/// magic program]
+/// Data: the instruction number, then the amount the credit will carry and the stake's generation.
+pub fn link_instruction(
+    game: &Pubkey, house: &Pubkey, code: &Pubkey, play: &Pubkey, number: u64, amount: u64, generation: u64,
+) -> Instruction {
+    let mut data = number.to_le_bytes().to_vec();
+    data.extend_from_slice(&amount.to_le_bytes());
+    data.extend_from_slice(&generation.to_le_bytes());
+    Instruction {
+        program_id: *game,
+        accounts: vec![
+            AccountMeta::new_readonly(observe::executor(house), true),
+            AccountMeta::new(*house, false),
+            AccountMeta::new_readonly(*code, false),
+            AccountMeta::new_readonly(*play, false),
+            AccountMeta::new(MAGIC_CONTEXT_ID, false),
+            AccountMeta::new_readonly(MAGIC_PROGRAM_ID, false),
+        ],
+        data,
+    }
+}
+
+/// Schedules the link of `play` through `code`, paid by the house. A code naming the player's own
+/// account is not worth a task.
+#[allow(clippy::too_many_arguments)]
+pub fn schedule_link(
+    game: &Pubkey,
+    house: &AccountInfo,
+    house_seeds: &[&[u8]],
+    magic_context: &AccountInfo,
+    magic_program: &AccountInfo,
+    code: &Pubkey,
+    play: &Pubkey,
+    generation: u64,
+    number: u64,
+    amount: u64,
+) -> ProgramResult {
+    if code == play || *code == Pubkey::default() {
+        return Ok(());
+    }
+    let link = link_instruction(game, house.address(), code, play, number, amount, generation);
+    task::schedule(house, house_seeds, magic_context, magic_program, &link, link_id(game, play, generation), TASK_MS, 1)
+}
+
+/// The link task's body: the code's owner, their account in this game under `seed`, and the
+/// credit that links to it if it exists. A code naming no one, or the player, links nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn link(
+    game: &Pubkey,
+    executor: &AccountInfo,
+    house: &AccountInfo,
+    house_seeds: &[&[u8]],
+    code: &AccountInfo,
+    play: &AccountInfo,
+    magic_context: &AccountInfo,
+    magic_program: &AccountInfo,
+    seed: &[u8],
+    analytics: &Pubkey,
+    credit_number: u64,
+    amount: u64,
+    generation: u64,
+) -> ProgramResult {
+    require_executor(executor, house)?;
+    if !play.owned_by(game) {
+        return Ok(());
+    }
+    let player: [u8; 32] = match play.try_borrow()?.get(OWNER_AT..OWNER_AT + 32) {
+        Some(bytes) => bytes.try_into().unwrap(),
+        None => return Ok(()),
+    };
+    let Some(owner) = code_owner(&code.try_borrow()?, &player) else { return Ok(()) };
+    let (account, _) = Pubkey::find_program_address(&[seed, &owner], game);
+    schedule_credit(
+        game, house, house_seeds, magic_context, magic_program, play.address(), generation, &account,
+        analytics, credit_number, amount, true,
+    )
 }
 
 /// One payout per account: a newer claim replaces one still waiting, which pays the same owed.
@@ -318,13 +437,31 @@ mod tests {
         assert_eq!(Referrer::deserialize(&mut &bytes[..]).unwrap(), Referrer(Some(key)));
     }
 
+    fn code_of(owner: [u8; 32]) -> [u8; 64] {
+        let mut code = [9u8; 64];
+        code[OWNER_AT..OWNER_AT + 32].copy_from_slice(&owner);
+        code
+    }
+
     #[test]
     fn a_player_cannot_refer_themselves() {
         let me = [1u8; 32];
-        assert_eq!(Referral::new(Some(&me), &me, 5).referrer(), None);
-        assert_eq!(Referral::new(Some(&[0u8; 32]), &me, 5).referrer(), None);
-        let r = Referral::new(Some(&[2u8; 32]), &me, 5);
-        assert_eq!((r.referrer, r.since), ([2u8; 32], 5));
+        assert_eq!(code_owner(&code_of(me), &me), None);
+        assert_eq!(code_owner(&code_of([0u8; 32]), &me), None);
+        assert_eq!(code_owner(&code_of([2u8; 32])[..40], &me), None);
+        assert_eq!(code_owner(&code_of([2u8; 32]), &me), Some([2u8; 32]));
+    }
+
+    #[test]
+    fn a_link_is_written_once() {
+        let (first, other) = (Pubkey::new_from_array([2u8; 32]), Pubkey::new_from_array([3u8; 32]));
+        let mut totals = Counters { players_unreferred: 1, ..Counters::default() };
+        let mut section = Referral::unlinked();
+        assert!(section.link(&first, 5, Some(&mut totals)));
+        assert!(section.link(&first, 9, Some(&mut totals)));
+        assert!(!section.link(&other, 9, Some(&mut totals)));
+        assert_eq!((section.referrer, section.since), ([2u8; 32], 5));
+        assert_eq!((totals.players_referred, totals.players_unreferred), (1, 0));
     }
 
     #[test]
@@ -336,7 +473,7 @@ mod tests {
 
     #[test]
     fn credit_then_pay() {
-        let mut section = Referral::new(Some(&[2u8; 32]), &[1u8; 32], 0);
+        let mut section = Referral::unlinked();
         let mut totals = Counters::default();
         credit(&mut section, Some(&mut totals), 300);
         credit(&mut section, Some(&mut totals), 200);

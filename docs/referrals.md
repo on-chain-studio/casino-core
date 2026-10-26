@@ -1,7 +1,8 @@
 # Referrals
 
-Built for scratch cards and slots (devnet 2026-10-25, tag `devnet-2026-10-25` in both), through
-one shared part in casino-core (`src/referral.rs`); any other game takes the same part later.
+Built for scratch cards and slots (devnet 2026-10-25, tag `devnet-2026-10-25` in both; referral
+codes and links 2026-10-26), through one shared part in casino-core (`src/referral.rs`); any other
+game takes the same part later.
 
 ## The rules
 
@@ -10,28 +11,58 @@ one shared part in casino-core (`src/referral.rs`); any other game takes the sam
 - The 1% comes out of the **house's edge**, never the player's return. A referred player gets
   exactly the RTP everyone gets; with no referrer the house keeps the 1%. Referred play therefore
   runs at a 9% edge instead of 10%.
-- A wallet gets a referral link only after it has **bought something** in that game.
-- Self-referral through a second wallet earns that wallet 1% back. Accepted: the worst case is a
-  known 1%, it never takes the edge below 9%, and no on-chain rule can tell two wallets of one
-  person apart. **No caps**, no minimum-wager rule.
-- The referrer is **locked when the player account is created** and never changes. A player who
-  already has an account in a game cannot be referred in it.
+- A **referral code** is the referrer's **player account in any game** (`["spin", wallet]`,
+  `["card", wallet]`). Its address does not give away the wallet, it already exists, and it is
+  private on the TEE. So a wallet has a code only once it has **bought something** somewhere.
+- A player is **linked** in a game to the referrer's player account **in that game**, once, and
+  never changes. A code is read only while the player is unlinked, so a player with an account
+  can still be linked on a later purchase; only a link that exists is ever written.
+- A player cannot refer themselves: a code owned by the player's own wallet links nothing. A
+  second wallet of theirs is another key and is allowed; the worst case is a known 1%, it never
+  takes the edge below 9%, and no on-chain rule can tell two wallets of one person apart. **No
+  caps**, no minimum-wager rule.
+- Anything the program cannot use as a code (none, the player, the zero key, an account with
+  nothing at the owner's place, an owner without an account in this game) is counted as no
+  referral. The purchase always goes through.
 - What a referrer earns accrues as **owed** on their own player account and is paid by a
   **claim**. It is never paid straight into their vault ledger at settle: that ledger may be
   closed, or delegated to another validator.
 
+## How a code becomes a link
+
+Games stay unaware of each other: every participating game keeps its player account's owner wallet
+at bytes 16..48 (`referral::OWNER_AT`), after its discriminator and version, so any game can read
+the owner out of any other game's account. The house's tasks may name any account, so nothing here
+needs another game's permission.
+
+1. **The bet** (`RequestPurchase` / `RequestBet`) takes the code as its optional last argument,
+   32 bytes, never as an account, and the receipt carries it to the payment callback.
+2. **The payment callback** (`ResolvePurchase` / `ResolveBet`):
+   - the player's account is **linked**: the code is ignored, and the callback schedules the
+     credit on the linked account;
+   - **unlinked, naming a code**: nothing is written yet; it schedules the **link task**
+     (`LinkReferral`), carrying the code, the player's account, the cut and the generation;
+   - unlinked, no code: nothing.
+3. **The link task** reads the code's owner, drops the player themselves and the zero key,
+   derives the owner's account in this game, and schedules the **credit** on it, naming the
+   player's account too.
+4. **The credit** (`CreditReferral`) with a player's account links it only if the referrer's
+   account exists, then credits the cut. A player linked to that same account meanwhile is only
+   credited; one linked to anyone else is left alone, and so is that cut.
+
+A linked player's bets are credited straight from the callback. Only the first stake of a link
+takes the two hops; a bet placed before they have run earns its referrer nothing.
+
 ## Games stay unaware of each other
 
-Each game locks its own referrer. Carrying a referrer from one game to the next is the
-**client's** job, at account creation:
+Which code to send is the **client's** job:
 
-1. A referral link (`?ref=<wallet>`) wins, for any game the player has not opened yet.
-2. Without a link, the client carries the referrer that was **set first** across the player's
-   games: the one with the earliest `since`.
-3. Neither: no referrer.
+1. A referral link (`?ref=<code>`) for a game whose account is not linked yet.
+2. Otherwise the earliest link among the player's other games (by `since`): any game's link is
+   itself a code for every other game.
+3. Neither: no code.
 
-Players whose games already hold different referrers keep them; rule 2 only decides which one a
-new game inherits.
+Players whose games hold different referrers keep them.
 
 ## The shared part: `casino_core::referral`
 
@@ -42,8 +73,8 @@ A fixed-size section every participating game adds to its player account:
 #[derive(Pod, Zeroable, Clone, Copy)]
 pub struct Referral {
     pub magic:    [u8; 8],   // b"REFER001": present, and its layout version
-    pub referrer: [u8; 32],  // the referrer's wallet; zero for none
-    pub since:    i64,       // unix time the referrer was locked; 0 for none
+    pub referrer: [u8; 32],  // the referrer's player account in this game; zero for none
+    pub since:    i64,       // unix time the link was written; 0 for none
     pub owed:     u64,       // lamports earned as a referrer, not yet claimed
     pub earned:   u64,       // lamports earned as a referrer, lifetime
 }
@@ -57,25 +88,25 @@ last bytes, so the referral section goes right before it:
 - scratch `["card", user]`: `[Card][terms][generation][Referral]`
 
 An account without the section is grown to the new layout in place on its owner's next bet, the
-same way slots already grows a spin when `observe` was added. It is grown with no referrer.
+same way slots already grows a spin when `observe` was added. It is grown unlinked, and that same
+bet may name a code.
 
 casino-core owns the rules, so neither game re-implements them:
 
 - `referral::cut(stake) -> u64`: the 1%.
-- `referral::lock(section, referrer, now)`: once only, at creation; refuses the player
-  themselves.
+- `referral::code_owner(code, player)`: the code's owner, unless it is no one or the player.
+- `Referral::link(account, now, counters)`: once only; moves the player from unreferred to
+  referred.
+- `referral::schedule_link` / `link` / `link_instruction`: the link task.
+- `referral::schedule_credit` / `credit_instruction`: the credit, optionally linking.
 - `referral::credit(section, cut)`: adds to `owed` and `earned`, saturating.
-- `referral::claim(...)`: moves `owed` from the game's house ledger into the referrer's vault
-  ledger and zeroes it, signed with the house seeds the game passes in.
+- `referral::schedule_pay` / `pay`: moves `owed` from the game's house ledger into the referrer's
+  vault ledger.
 
 ## In each game
 
-- **Account creation:** takes an optional referrer and calls `lock`.
-- **Stake settle:** for a referred player, schedules the referral credit alongside the payments it
-  already schedules. The program derives the referrer's player account from the referrer in the
-  player's section (`["card", referrer]`, `["spin", referrer]`), so the client never passes it.
-  The callback calls `credit` with `cut(stake)` on that account. The money itself stays in the
-  house ledger until claimed.
+- **Stake settle:** schedules the credit for a linked player, or the link for an unlinked one
+  naming a code, as above. The money itself stays in the house ledger until claimed.
 - **Claim:** `ClaimReferral` names no ledger, so anyone may send it; it schedules the house's
   `PayReferral` task, which settles what is owed into the referrer's own ledger. A top-level game
   instruction may not touch the house ledger on the TEE, which is why the payout is a task. One
@@ -90,15 +121,18 @@ casino-core owns the rules, so neither game re-implements them:
 | | scratch | slots |
 |---|---|---|
 | CreditReferral (task) | 35 | 29 |
+| LinkReferral (task) | 39 | 33 |
 | ClaimReferral | 36 | 30 |
 | PayReferral (task) | 37 | 31 |
 | GrowAnalytics (admin, basenet) | 38 | 32 |
 | player account | 1480 bytes (1160 at v2 terms) | 1080 bytes |
 | counters at | 944 | 920 |
 
-The bet's optional referrer is the last argument of `RequestPurchase` / `RequestBet` and rides the
+The bet's optional code is the last argument of `RequestPurchase` / `RequestBet` and rides the
 receipt into the settle callback; a client that never sends one is read exactly as before. A
-settle for a referred account must name the magic context after its own accounts.
+settle for a linked account, or one naming a code, must name the magic context after its own
+accounts; the current mainnet programs ignore it, so clients send it from now on and are released
+before the programs.
 
 ## Analytics
 
@@ -106,8 +140,8 @@ Appended after each game's existing `Analytics` fields, so nothing that reads th
 
 | Field | Counted when |
 |---|---|
-| `players_referred` | an account is created with a referrer |
-| `players_unreferred` | an account is created without one, or an existing account is grown to the new layout |
+| `players_referred` | an account is linked |
+| `players_unreferred` | an account is created or grown to the new layout, less those linked since |
 | `referral_owed` | up with each credit, down with each claim |
 | `referral_earned` | up with each credit; lifetime |
 
@@ -119,21 +153,25 @@ arcade-analytics decodes the four fields per game and cluster and shows a Referr
 
 ## In the client
 
-A **Referral** section in the options: the player's link, offered only once their player account
-in that game exists (that is, after their first purchase), what they
-are owed and have earned per game, and a claim button per game. The client also applies the
-carry-over rules above when it creates an account.
+- **The link:** `https://arcade.on-chain.studio/?ref=<code>`, the code being one of the player's
+  own accounts. Shown only once the player has one.
+- **Entering a referrer:** a "Who referred you?" popup in the lobby, pre-filled from a deep link
+  or a referral link on the clipboard, or pasted; and the same field in the Referral section of
+  the options, for a player with accounts but no link. The client refuses the player's own codes
+  and a code whose owner has no vault ledger; the code goes with the next purchase.
+- **The Referral section:** the link, the referrer, what is owed and earned per game, and a claim
+  button per game.
 
 ## Settled
 
-- Player accounts are ephemeral, so a referrer's account always exists on the rollup and the
-  scheduled credit can always land. Whether a link may be made is checked when it is created: the
-  referrer's player account exists.
 - Every bet already write-locks the house, so the referrer's account adds no new bottleneck.
 - The referrer can work out what their players bet, not who they are. Accepted.
+- A code's address cannot be turned back into its wallet; someone who suspects a wallet can derive
+  its accounts and compare. That is as far as any code derived from the key can go.
 
 ## Compute
 
-Measured in Mollusk, stand-ins included: a referred first bet 24,799 CU (slots) and 26,059
-(scratch), against 18,020 and 16,332 unreferred; the credit 7–12k, growing an account 12–15k; the
-payout 16–19k. All far inside 200k.
+Measured in Mollusk, stand-ins included (slots / scratch): a first bet naming a code 23,548 /
+26,313, a linked bet 22,660 / 22,374, against 17,890 / 14,684 unreferred; the link task 18,227 /
+19,727; the credit 8.8k / 13.3k, linking 11.1k / 14.1k, growing an account 9.8k / 15.4k; the payout
+16–19k. All far inside 200k.
