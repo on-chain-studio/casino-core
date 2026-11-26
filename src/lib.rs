@@ -12,6 +12,8 @@
 //!   analytics ([`shelf`], [`analytics`]).
 //! - the trailer every play account ends in, through which the casino floor shows any game's
 //!   result at its stations ([`observe`]).
+//! - what a referrer earns, and what MagicBlock Quests may ask about a player ([`referral`],
+//!   [`quests`]).
 //!
 //! A game plugs in through [`Casino`]: its id, its admins, and which treasury PDAs it owns. Its own
 //! `#[program]` block names the instructions and their numbers.
@@ -41,6 +43,8 @@ pub mod observe;
 pub mod pda;
 #[cfg(feature = "program")]
 pub mod permission;
+#[cfg(feature = "program")]
+pub mod quests;
 #[cfg(feature = "program")]
 pub mod receipt;
 #[cfg(feature = "program")]
