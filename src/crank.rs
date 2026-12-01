@@ -1,0 +1,107 @@
+//! Hydra cranks a program makes for itself, inside the rollup. A crank is an account holding
+//! unsigned instructions; anyone may trigger it once it is due, and the trigger runs them right
+//! after itself in the same transaction.
+//!
+//! The crank's address is `["crank", sponsor, seed]` under Hydra, and Hydra creates it only on the
+//! sponsor's signature. A sponsor that is a PDA of the program is therefore the proof that the
+//! program made the crank: nobody else can put one at that address. [`require_fire`] is the
+//! other half: it refuses unless the instruction is that crank's own fire, which Hydra allows no
+//! earlier than the crank is due.
+//!
+//! The sponsor pays the crank's rent into the rollup's vault and owns it: only the sponsor may
+//! cancel it, and the rent comes back to the sponsor when it does.
+
+use crate::chain::*;
+use crate::magicblock::MAGIC_PROGRAM_ID;
+use ephemeral_rollups_pinocchio::crank::hydra::{ephemeral, find_ephemeral_crank_pda, require_hydra_crank, CreateArgs};
+use hydra_api::instruction::{SchedMeta, ScheduledIx};
+use pinocchio::cpi::{Seed, Signer};
+
+/// Hydra inside the rollup.
+pub const HYDRA: Pubkey = hydra_api::ephemeral::ID;
+/// The instructions sysvar, which a fired instruction names so [`require_fire`] can read it.
+pub const INSTRUCTIONS: Pubkey = Pubkey::from_str_const("Sysvar1nstructions1111111111111111111111111");
+
+/// The most a crank's creation may take as instruction data: one instruction of up to a dozen
+/// accounts. On the stack, so kept well under a frame.
+const CREATE_DATA: usize = 640;
+
+/// A crank's seed from whatever names it uniquely to the game.
+pub fn seed(parts: &[&[u8]]) -> [u8; 32] {
+    hashv(parts)
+}
+
+/// Where `sponsor`'s crank for `seed` lives.
+pub fn address(sponsor: &Pubkey, seed: &[u8; 32]) -> Pubkey {
+    find_ephemeral_crank_pda(sponsor.as_array(), seed).0
+}
+
+/// The rollup's slot.
+pub fn slot() -> Result<u64, ProgramError> {
+    use pinocchio::sysvars::Sysvar;
+    Ok(pinocchio::sysvars::clock::Clock::get()?.slot)
+}
+
+/// Makes `sponsor`'s crank for `seed`: `inner` fires at `start_slot`, then every
+/// `interval_slots`, `fires` times in all. `sponsor` is a PDA of the calling program signing by
+/// `sponsor_seeds`. None of `inner`'s accounts may be a signer.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub fn create(
+    sponsor: &AccountInfo,
+    sponsor_seeds: &[&[u8]],
+    crank: &AccountInfo,
+    vault: &AccountInfo,
+    magic_program: &AccountInfo,
+    inner: &Instruction,
+    seed: [u8; 32],
+    start_slot: u64,
+    interval_slots: u64,
+    fires: u64,
+) -> ProgramResult {
+    if magic_program.address() != &MAGIC_PROGRAM_ID {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    if *crank.address() != address(sponsor.address(), &seed) {
+        return Err(ProgramError::InvalidSeeds);
+    }
+    let metas: Vec<SchedMeta> = inner
+        .accounts
+        .iter()
+        .map(|meta| SchedMeta { pubkey: meta.pubkey.to_bytes(), is_writable: meta.is_writable })
+        .collect();
+    let scheduled = [ScheduledIx { program_id: inner.program_id.to_bytes(), metas: &metas, data: &inner.data }];
+    let args = CreateArgs {
+        seed,
+        authority: sponsor.address().to_bytes(),
+        start_slot,
+        interval_slots,
+        remaining: fires,
+        priority_tip: 0,
+        cu_limit: 0,
+        scheduled: &scheduled,
+    };
+    let seeds: Vec<Seed> = sponsor_seeds.iter().map(|seed| Seed::from(*seed)).collect();
+    ephemeral::create::<CREATE_DATA>(sponsor, crank, vault, magic_program, &args, &[Signer::from(seeds.as_slice())])
+}
+
+/// Closes `sponsor`'s crank, fired out or not, its rent going back to `sponsor`.
+pub fn cancel(
+    sponsor: &AccountInfo,
+    sponsor_seeds: &[&[u8]],
+    crank: &AccountInfo,
+    vault: &AccountInfo,
+    magic_program: &AccountInfo,
+) -> ProgramResult {
+    if magic_program.address() != &MAGIC_PROGRAM_ID {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    let seeds: Vec<Seed> = sponsor_seeds.iter().map(|seed| Seed::from(*seed)).collect();
+    ephemeral::cancel(sponsor, crank, sponsor, vault, magic_program, &[Signer::from(seeds.as_slice())])
+}
+
+/// Refuses unless this instruction is the fire of `sponsor`'s crank for `seed`: the first
+/// instruction after Hydra's trigger of that crank, sent at the top of a transaction.
+pub fn require_fire(instructions: &AccountInfo, sponsor: &Pubkey, seed: &[u8; 32]) -> ProgramResult {
+    require_hydra_crank(instructions, &address(sponsor, seed), 0)
+}
