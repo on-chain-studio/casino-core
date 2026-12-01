@@ -12,7 +12,7 @@
 //! cancel it, and the rent comes back to the sponsor when it does.
 
 use crate::chain::*;
-use crate::magicblock::MAGIC_PROGRAM_ID;
+use crate::magicblock::{EPHEMERAL_VAULT_ID, MAGIC_PROGRAM_ID};
 use ephemeral_rollups_pinocchio::crank::hydra::{ephemeral, find_ephemeral_crank_pda, require_hydra_crank, CreateArgs};
 use hydra_api::instruction::{SchedMeta, ScheduledIx};
 use pinocchio::cpi::{Seed, Signer};
@@ -22,9 +22,59 @@ pub const HYDRA: Pubkey = hydra_api::ephemeral::ID;
 /// The instructions sysvar, which a fired instruction names so [`require_fire`] can read it.
 pub const INSTRUCTIONS: Pubkey = Pubkey::from_str_const("Sysvar1nstructions1111111111111111111111111");
 
-/// The most a crank's creation may take as instruction data: one instruction of up to a dozen
+/// The most a crank's creation may take as instruction data: one instruction of some forty
 /// accounts. On the stack, so kept well under a frame.
-const CREATE_DATA: usize = 640;
+const CREATE_DATA: usize = 1536;
+
+/// Slots the rollup makes in a second. Hydra counts in slots and a program cannot read how long
+/// the rollup's slot is, so it is written down here: 100 on devnet's rollups, as measured on
+/// 2026-12-01. Wrong for a rollup with another slot time, mainnet's TEE among them.
+pub const SLOTS_PER_SECOND: u64 = 100;
+
+/// The slot `secs` from now; now, for a time already here.
+pub fn after(secs: i64) -> Result<u64, ProgramError> {
+    Ok(slot()? + secs.max(0) as u64 * SLOTS_PER_SECOND)
+}
+
+/// How many accounts a fire's instruction ends with: see [`tail`].
+pub const TAIL: usize = 5;
+
+/// What every fire's instruction names last, so it can prove itself and close or replace its own
+/// crank: [instructions, crank (w), ephemeral vault (w), magic program, hydra]. The sponsor is
+/// the instruction's own to name, writable.
+pub fn tail(sponsor: &Pubkey, seed: &[u8; 32]) -> [AccountMeta; TAIL] {
+    [
+        AccountMeta::new_readonly(INSTRUCTIONS, false),
+        AccountMeta::new(address(sponsor, seed), false),
+        AccountMeta::new(EPHEMERAL_VAULT_ID, false),
+        AccountMeta::new_readonly(MAGIC_PROGRAM_ID, false),
+        AccountMeta::new_readonly(HYDRA, false),
+    ]
+}
+
+/// A fire's own crank, as its instruction was handed it (see [`tail`]).
+pub struct Fire<'a> {
+    pub instructions:  &'a AccountInfo,
+    pub crank:         &'a AccountInfo,
+    pub vault:         &'a AccountInfo,
+    pub magic_program: &'a AccountInfo,
+}
+
+impl Fire<'_> {
+    /// Refuses unless this instruction is the fire of `sponsor`'s crank for `seed`, and the crank
+    /// it was handed is that one.
+    pub fn require(&self, sponsor: &Pubkey, seed: &[u8; 32]) -> ProgramResult {
+        if *self.crank.address() != address(sponsor, seed) {
+            return Err(ProgramError::InvalidSeeds);
+        }
+        require_fire(self.instructions, sponsor, seed)
+    }
+
+    /// Closes the crank that fired, its rent going back to `sponsor`.
+    pub fn close(&self, sponsor: &AccountInfo, sponsor_seeds: &[&[u8]]) -> ProgramResult {
+        cancel(sponsor, sponsor_seeds, self.crank, self.vault, self.magic_program)
+    }
+}
 
 /// A crank's seed from whatever names it uniquely to the game.
 pub fn seed(parts: &[&[u8]]) -> [u8; 32] {
@@ -83,6 +133,25 @@ pub fn create(
     };
     let seeds: Vec<Seed> = sponsor_seeds.iter().map(|seed| Seed::from(*seed)).collect();
     ephemeral::create::<CREATE_DATA>(sponsor, crank, vault, magic_program, &args, &[Signer::from(seeds.as_slice())])
+}
+
+/// Makes `sponsor`'s crank for `seed` fire `inner` once, at `start_slot`, in place of whatever
+/// crank is there now.
+#[allow(clippy::too_many_arguments)]
+pub fn schedule(
+    sponsor: &AccountInfo,
+    sponsor_seeds: &[&[u8]],
+    crank: &AccountInfo,
+    vault: &AccountInfo,
+    magic_program: &AccountInfo,
+    inner: &Instruction,
+    seed: [u8; 32],
+    start_slot: u64,
+) -> ProgramResult {
+    if crank.data_len() != 0 {
+        cancel(sponsor, sponsor_seeds, crank, vault, magic_program)?;
+    }
+    create(sponsor, sponsor_seeds, crank, vault, magic_program, inner, seed, start_slot, 1, 1)
 }
 
 /// Closes `sponsor`'s crank, fired out or not, its rent going back to `sponsor`.
