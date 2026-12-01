@@ -14,6 +14,7 @@ program = [
     "dep:borsh",
     "dep:bytemuck",
     "dep:ephemeral-rollups-pinocchio",
+    "dep:hydra-api",
     "dep:sha2",
 ]
 std = []
@@ -39,7 +40,10 @@ borsh = { version = "1", features = ["derive"], optional = true }
 bytemuck = { version = "1", features = ["derive", "min_const_generics"], optional = true }
 # MagicBlock's own crate for Pinocchio programs: delegation, ephemeral accounts, permissions, the
 # VRF and the task scheduler, rather than their wire formats written out here.
-ephemeral-rollups-pinocchio = { version = "0.17.3", default-features = false, optional = true }
+ephemeral-rollups-pinocchio = { version = "0.18.1", default-features = false, optional = true }
+# The crate above re-exports Hydra's calls but not the types a crank's instructions are written
+# in. The same version it resolves, so one copy is linked.
+hydra-api = { version = "0.2.1", default-features = false, features = ["cpi-pinocchio", "ephemeral"], optional = true }
 
 # `chain::hashv` off the chain; on it, the syscall.
 [target.'cfg(not(target_os = "solana"))'.dependencies]

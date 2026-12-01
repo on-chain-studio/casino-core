@@ -30,6 +30,8 @@ pub mod analytics;
 #[cfg(feature = "program")]
 pub mod chain;
 #[cfg(feature = "program")]
+pub mod crank;
+#[cfg(feature = "program")]
 pub mod error;
 #[cfg(feature = "program")]
 pub mod ids;
