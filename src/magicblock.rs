@@ -103,25 +103,6 @@ pub fn commit_and_undelegate(
     bundle.commit_and_undelegate(committed).build_and_invoke(&mut data)
 }
 
-/// Where the delegation program keeps the record of `account`'s delegation, while it is delegated.
-pub fn delegation_record(account: &Pubkey) -> Pubkey {
-    Pubkey::find_program_address(&[b"delegation", account.as_ref()], &DELEGATION_PROGRAM_ID).0
-}
-
-/// Whether the account whose delegation record is `record` is run by the validator that runs the
-/// account whose record is `ours`. An account taken home, or never delegated, still reads as
-/// present inside the rollup, as a copy that cannot be written; its record does not, and a record
-/// names its validator after its discriminator.
-pub fn same_rollup(record: &AccountInfo, ours: &AccountInfo) -> bool {
-    let validator = |account: &AccountInfo| -> Option<[u8; 32]> {
-        if !account.owned_by(&DELEGATION_PROGRAM_ID) {
-            return None;
-        }
-        account.try_borrow().ok()?.get(8..40)?.try_into().ok()
-    };
-    matches!((validator(record), validator(ours)), (Some(theirs), Some(ours)) if theirs == ours)
-}
-
 // ---------------------------------------------------------------------------------------------
 // Ephemeral accounts
 

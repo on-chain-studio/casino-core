@@ -32,7 +32,6 @@ use bytemuck::{Pod, Zeroable};
 use crate::chain::*;
 use crate::crank::{self, Fire, Maker};
 use crate::ids::VAULT_PROGRAM;
-use crate::magicblock::delegation_record;
 use crate::vault;
 
 /// The section's first bytes, and its layout version.
@@ -319,9 +318,11 @@ pub fn pay_crank(game: &Pubkey, house: &Pubkey, account: &Pubkey) -> Pubkey {
 }
 
 /// The game's payout callback, as its house schedules it: first to look at the referrer's
-/// account and at whether their ledger is this rollup's to write, and then, if so, to pay.
-/// To look — accounts: [house (w), referrer's account, their ledger, its delegation record, the
-/// house ledger's delegation record, then the fire's own]; data: the number, 0.
+/// account and at whether their ledger is this rollup's to write, and then, if so, to pay. A
+/// ledger is the rollup's to write while the vault owns it there: one that is leaving is the
+/// delegation program's.
+/// To look — accounts: [house (w), referrer's account, their ledger, then the fire's own];
+/// data: the number, 0.
 /// To pay — accounts: [house (w), house ledger (w), referrer's account (w), their ledger (w),
 /// vault program, analytics (w), then the fire's own]; data: the number, 1.
 pub fn pay_instruction(game: &Pubkey, house: &Pubkey, account: &Pubkey, owner: &Pubkey, analytics: &Pubkey, number: u64, pays: bool) -> Instruction {
@@ -342,8 +343,6 @@ pub fn pay_instruction(game: &Pubkey, house: &Pubkey, account: &Pubkey, owner: &
             AccountMeta::new(*house, false),
             AccountMeta::new_readonly(*account, false),
             AccountMeta::new_readonly(ledger, false),
-            AccountMeta::new_readonly(delegation_record(&ledger), false),
-            AccountMeta::new_readonly(delegation_record(&house_ledger), false),
         ]
     };
     accounts.extend(crank::tail(house, &pay_seed(game, account)));
