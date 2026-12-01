@@ -20,17 +20,20 @@
 //!   [`pay_instruction`], which settles what is owed into the referrer's vault ledger. It is never
 //!   paid at the stake itself, since the referrer's ledger may be closed or delegated elsewhere.
 //!
-//! Every task is signed by the house's executor, so only a task the house scheduled can link,
-//! credit or pay; [`require_executor`] is the check.
+//! Every step is a fire of a crank the house made (`crank`), and is refused unless it is that
+//! crank's own fire, so only a step the house scheduled can link, credit or pay. A step that
+//! writes the referrer's account or ledger is only ever made by a step that has just looked at
+//! it: one that is not there, or not this rollup's to write, ends the crank instead.
 
 use borsh::io::{ErrorKind, Read, Result as IoResult, Write};
 use borsh::{BorshDeserialize, BorshSerialize};
 use bytemuck::{Pod, Zeroable};
 
 use crate::chain::*;
+use crate::crank::{self, Fire, Maker};
 use crate::ids::VAULT_PROGRAM;
-use crate::ids::{EPHEMERAL_VAULT_ID, MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID};
-use crate::{observe, task, vault, CoreError};
+use crate::magicblock::delegation_record;
+use crate::vault;
 
 /// The section's first bytes, and its layout version.
 pub const MAGIC: [u8; 8] = *b"REFER001";
@@ -38,10 +41,6 @@ pub const SIZE: usize = size_of::<Referral>();
 
 /// What a referrer earns of each stake, in basis points.
 pub const CUT_BP: u64 = 100;
-
-/// The interval every task is scheduled with: the scheduler fires a new task at once whatever
-/// the interval, and refuses zero.
-pub const TASK_MS: u64 = 1;
 
 /// Where every participating game's player account keeps its owner's wallet, after its
 /// discriminator and version. It is what makes one game's account a code for every other.
@@ -208,206 +207,154 @@ pub fn take_owed(section: &mut Referral, counters: Option<&mut Counters>) -> u64
     owed
 }
 
-/// A task callback's proof that the house scheduled it: the scheduler signs each task it fires
-/// with the payer's executor.
-pub fn require_executor(executor: &AccountInfo, house: &AccountInfo) -> ProgramResult {
-    if !executor.is_signer() {
-        return Err(ProgramError::MissingRequiredSignature);
-    }
-    if *executor.address() != observe::executor(house.address()) {
-        return Err(CoreError::Unauthorized.into());
-    }
-    Ok(())
+/// The seed of a player account's referral crank: the link, then the credit it becomes, and the
+/// credit of a stake the player collected themselves. One per player account, so a later one
+/// takes the place of an earlier one.
+pub fn refer_seed(game: &Pubkey, play: &Pubkey) -> [u8; 32] {
+    crank::seed(&[game.as_ref(), b"refer", play.as_ref()])
 }
 
-/// The magic context and program among a callback's trailing accounts, which a game needs to
-/// schedule from a callback whose accounts the client supplied.
-pub fn magic_accounts<'a>(rest: &'a [AccountInfo]) -> Option<(&'a AccountInfo, &'a AccountInfo)> {
-    let context = rest.iter().find(|a| *a.address() == MAGIC_CONTEXT_ID)?;
-    let program = rest.iter().find(|a| *a.address() == MAGIC_PROGRAM_ID)?;
-    Some((context, program))
+pub fn refer_crank(game: &Pubkey, house: &Pubkey, play: &Pubkey) -> Pubkey {
+    crank::address(house, &refer_seed(game, play))
 }
 
-/// The credit for one stake: one task per player account and generation, so two stakes never
-/// replace each other's credit.
-pub fn credit_id(game: &Pubkey, play: &Pubkey, generation: u64) -> u64 {
-    task::id(&[game.as_ref(), b"refer", play.as_ref(), &generation.to_le_bytes()])
-}
+/// Whether a credit step links the player's account, and whether it has looked yet.
+pub const LINKS: u8 = 1;
+pub const WRITES: u8 = 2;
 
-/// The game's credit callback, as its house schedules it. It carries what growing the referrer's
-/// account takes: a referrer whose account is from before referrals is grown to the layout by
-/// their first credit, the house sponsoring the rent, rather than missing it. A credit that links
-/// also names the player's account, which it links to the referrer's if that exists.
-/// Accounts: [executor(house) (s), house (w), referrer's account (w), analytics (w),
-/// ephemeral vault (w), magic program, player's account (w)?]
-/// Data: the instruction number, then the amount.
+/// The game's credit callback, as its house schedules it: first to look at the referrer's
+/// account, named read-only, and then, if it is there, to write it (`flags & WRITES`). A credit
+/// that links (`flags & LINKS`) writes the player's account too, linking it to the referrer's.
+/// Accounts: [house (w), referrer's account (w to write), analytics (w), player's account (w to
+/// write a link), then the fire's own (`crank::tail`)]
+/// Data: the instruction number, the amount, the flags.
 pub fn credit_instruction(
-    game: &Pubkey, house: &Pubkey, account: &Pubkey, analytics: &Pubkey, number: u64, amount: u64, link: Option<&Pubkey>,
+    game: &Pubkey, house: &Pubkey, account: &Pubkey, analytics: &Pubkey, number: u64, amount: u64, play: &Pubkey, flags: u8,
 ) -> Instruction {
     let mut data = number.to_le_bytes().to_vec();
     data.extend_from_slice(&amount.to_le_bytes());
+    data.push(flags);
+    let writes = flags & WRITES != 0;
+    let meta = |key: &Pubkey, writable: bool| if writable { AccountMeta::new(*key, false) } else { AccountMeta::new_readonly(*key, false) };
     let mut accounts = vec![
-        AccountMeta::new_readonly(observe::executor(house), true),
         AccountMeta::new(*house, false),
-        AccountMeta::new(*account, false),
+        meta(account, writes),
         AccountMeta::new(*analytics, false),
-        AccountMeta::new(EPHEMERAL_VAULT_ID, false),
-        AccountMeta::new_readonly(MAGIC_PROGRAM_ID, false),
+        meta(play, writes && flags & LINKS != 0),
     ];
-    if let Some(play) = link {
-        accounts.push(AccountMeta::new(*play, false));
-    }
+    accounts.extend(crank::tail(house, &refer_seed(game, play)));
     Instruction { program_id: *game, accounts, data }
 }
 
-/// Schedules the credit of `cut(stake)` to the referrer's `account`, paid by the house; with
-/// `link`, also linking that player's account to it, which is worth a task even at no cut.
+/// Makes the player's referral crank look at the referrer's `account`, to credit it `amount` if
+/// it is there.
 #[allow(clippy::too_many_arguments)]
 pub fn schedule_credit(
-    game: &Pubkey,
-    house: &AccountInfo,
-    house_seeds: &[&[u8]],
-    magic_context: &AccountInfo,
-    magic_program: &AccountInfo,
-    play: &Pubkey,
-    generation: u64,
-    account: &Pubkey,
-    analytics: &Pubkey,
-    number: u64,
-    amount: u64,
-    link: bool,
+    game: &Pubkey, maker: &Maker, play: &Pubkey, account: &Pubkey, analytics: &Pubkey, number: u64, amount: u64, flags: u8,
 ) -> ProgramResult {
-    if amount == 0 && !link {
-        return Ok(());
-    }
-    let credit = credit_instruction(game, house.address(), account, analytics, number, amount, link.then_some(play));
-    task::schedule(house, house_seeds, magic_context, magic_program, &credit, credit_id(game, play, generation), TASK_MS, 1)
-}
-
-/// The link for one stake, beside its credit: the two never replace each other.
-pub fn link_id(game: &Pubkey, play: &Pubkey, generation: u64) -> u64 {
-    task::id(&[game.as_ref(), b"refer-link", play.as_ref(), &generation.to_le_bytes()])
+    let credit = credit_instruction(game, maker.sponsor.address(), account, analytics, number, amount, play, flags & !WRITES);
+    maker.next(&credit, refer_seed(game, play))
 }
 
 /// The game's link callback, as its house schedules it for an unlinked player who named a code.
-/// Accounts: [executor(house) (s), house (w), code, player's account, magic context (w),
-/// magic program]
-/// Data: the instruction number, then the amount the credit will carry and the stake's generation.
-pub fn link_instruction(
-    game: &Pubkey, house: &Pubkey, code: &Pubkey, play: &Pubkey, number: u64, amount: u64, generation: u64,
-) -> Instruction {
+/// Accounts: [house (w), code, player's account, then the fire's own (`crank::tail`)]
+/// Data: the instruction number, then the amount the credit will carry.
+pub fn link_instruction(game: &Pubkey, house: &Pubkey, code: &Pubkey, play: &Pubkey, number: u64, amount: u64) -> Instruction {
     let mut data = number.to_le_bytes().to_vec();
     data.extend_from_slice(&amount.to_le_bytes());
-    data.extend_from_slice(&generation.to_le_bytes());
-    Instruction {
-        program_id: *game,
-        accounts: vec![
-            AccountMeta::new_readonly(observe::executor(house), true),
-            AccountMeta::new(*house, false),
-            AccountMeta::new_readonly(*code, false),
-            AccountMeta::new_readonly(*play, false),
-            AccountMeta::new(MAGIC_CONTEXT_ID, false),
-            AccountMeta::new_readonly(MAGIC_PROGRAM_ID, false),
-        ],
-        data,
-    }
+    let mut accounts = vec![
+        AccountMeta::new(*house, false),
+        AccountMeta::new_readonly(*code, false),
+        AccountMeta::new_readonly(*play, false),
+    ];
+    accounts.extend(crank::tail(house, &refer_seed(game, play)));
+    Instruction { program_id: *game, accounts, data }
 }
 
-/// Schedules the link of `play` through `code`, paid by the house. A code naming the player's own
-/// account is not worth a task.
-#[allow(clippy::too_many_arguments)]
-pub fn schedule_link(
-    game: &Pubkey,
-    house: &AccountInfo,
-    house_seeds: &[&[u8]],
-    magic_context: &AccountInfo,
-    magic_program: &AccountInfo,
-    code: &Pubkey,
-    play: &Pubkey,
-    generation: u64,
-    number: u64,
-    amount: u64,
-) -> ProgramResult {
-    if code == play || *code == Pubkey::default() {
-        return Ok(());
-    }
-    let link = link_instruction(game, house.address(), code, play, number, amount, generation);
-    task::schedule(house, house_seeds, magic_context, magic_program, &link, link_id(game, play, generation), TASK_MS, 1)
+/// Makes the player's referral crank find the referrer behind `code`. A code that names no one
+/// makes it all the same, and its fire closes it: the crank was named, and the rollup refuses a
+/// transaction naming one it does not make.
+pub fn schedule_link(game: &Pubkey, maker: &Maker, code: &Pubkey, play: &Pubkey, number: u64, amount: u64) -> ProgramResult {
+    let link = link_instruction(game, maker.sponsor.address(), code, play, number, amount);
+    maker.next(&link, refer_seed(game, play))
 }
 
-/// The link task's body: the code's owner, their account in this game under `seed`, and the
-/// credit that links to it if it exists. A code naming no one, or the player, links nothing.
+/// The link's body: the code's owner, their account in this game under `seed`, and the credit
+/// that looks at it and links to it if it is there. A code naming no one, or the player, links
+/// nothing, and the crank closes.
 #[allow(clippy::too_many_arguments)]
 pub fn link(
     game: &Pubkey,
-    executor: &AccountInfo,
+    fire: &Fire,
     house: &AccountInfo,
     house_seeds: &[&[u8]],
     code: &AccountInfo,
     play: &AccountInfo,
-    magic_context: &AccountInfo,
-    magic_program: &AccountInfo,
     seed: &[u8],
     analytics: &Pubkey,
     credit_number: u64,
     amount: u64,
-    generation: u64,
 ) -> ProgramResult {
-    require_executor(executor, house)?;
-    if !play.owned_by(game) {
-        return Ok(());
-    }
-    let player: [u8; 32] = match play.try_borrow()?.get(OWNER_AT..OWNER_AT + 32) {
-        Some(bytes) => bytes.try_into().unwrap(),
-        None => return Ok(()),
+    fire.require(house.address(), &refer_seed(game, play.address()))?;
+    let owner = || -> Option<[u8; 32]> {
+        if !play.owned_by(game) {
+            return None;
+        }
+        let player: [u8; 32] = play.try_borrow().ok()?.get(OWNER_AT..OWNER_AT + 32)?.try_into().ok()?;
+        code_owner(&code.try_borrow().ok()?, &player)
     };
-    let Some(owner) = code_owner(&code.try_borrow()?, &player) else { return Ok(()) };
+    let Some(owner) = owner() else { return fire.close(house, house_seeds) };
     let (account, _) = Pubkey::find_program_address(&[seed, &owner], game);
-    schedule_credit(
-        game, house, house_seeds, magic_context, magic_program, play.address(), generation, &account,
-        analytics, credit_number, amount, true,
-    )
+    schedule_credit(game, &fire.maker(house, house_seeds), play.address(), &account, analytics, credit_number, amount, LINKS)
 }
 
-/// One payout per account: a newer claim replaces one still waiting, which pays the same owed.
-pub fn pay_id(game: &Pubkey, account: &Pubkey) -> u64 {
-    task::id(&[game.as_ref(), b"refer-pay", account.as_ref()])
+/// The seed of a referrer account's payout crank: one per account, so a newer claim takes the
+/// place of one still waiting, which pays the same owed.
+pub fn pay_seed(game: &Pubkey, account: &Pubkey) -> [u8; 32] {
+    crank::seed(&[game.as_ref(), b"refer-pay", account.as_ref()])
 }
 
-/// The game's payout callback, as its house schedules it.
-/// Accounts: [executor(house) (s), house (w), house ledger (w), referrer's account (w),
-/// referrer's ledger (w), vault program, analytics (w)]
-pub fn pay_instruction(game: &Pubkey, house: &Pubkey, account: &Pubkey, owner: &Pubkey, analytics: &Pubkey, number: u64) -> Instruction {
-    Instruction {
-        program_id: *game,
-        accounts: vec![
-            AccountMeta::new_readonly(observe::executor(house), true),
+pub fn pay_crank(game: &Pubkey, house: &Pubkey, account: &Pubkey) -> Pubkey {
+    crank::address(house, &pay_seed(game, account))
+}
+
+/// The game's payout callback, as its house schedules it: first to look at the referrer's
+/// account and at whether their ledger is this rollup's to write, and then, if so, to pay.
+/// To look — accounts: [house (w), referrer's account, their ledger, its delegation record, the
+/// house ledger's delegation record, then the fire's own]; data: the number, 0.
+/// To pay — accounts: [house (w), house ledger (w), referrer's account (w), their ledger (w),
+/// vault program, analytics (w), then the fire's own]; data: the number, 1.
+pub fn pay_instruction(game: &Pubkey, house: &Pubkey, account: &Pubkey, owner: &Pubkey, analytics: &Pubkey, number: u64, pays: bool) -> Instruction {
+    let mut data = number.to_le_bytes().to_vec();
+    data.push(pays as u8);
+    let (house_ledger, ledger) = (vault::ledger(house), vault::ledger(owner));
+    let mut accounts = if pays {
+        vec![
             AccountMeta::new(*house, false),
-            AccountMeta::new(vault::ledger(house), false),
+            AccountMeta::new(house_ledger, false),
             AccountMeta::new(*account, false),
-            AccountMeta::new(vault::ledger(owner), false),
+            AccountMeta::new(ledger, false),
             AccountMeta::new_readonly(VAULT_PROGRAM, false),
             AccountMeta::new(*analytics, false),
-        ],
-        data: number.to_le_bytes().to_vec(),
-    }
+        ]
+    } else {
+        vec![
+            AccountMeta::new(*house, false),
+            AccountMeta::new_readonly(*account, false),
+            AccountMeta::new_readonly(ledger, false),
+            AccountMeta::new_readonly(delegation_record(&ledger), false),
+            AccountMeta::new_readonly(delegation_record(&house_ledger), false),
+        ]
+    };
+    accounts.extend(crank::tail(house, &pay_seed(game, account)));
+    Instruction { program_id: *game, accounts, data }
 }
 
-/// Schedules paying out what `account` is owed into `owner`'s ledger, paid by the house.
-#[allow(clippy::too_many_arguments)]
-pub fn schedule_pay(
-    game: &Pubkey,
-    house: &AccountInfo,
-    house_seeds: &[&[u8]],
-    magic_context: &AccountInfo,
-    magic_program: &AccountInfo,
-    account: &Pubkey,
-    owner: &Pubkey,
-    analytics: &Pubkey,
-    number: u64,
-) -> ProgramResult {
-    let pay = pay_instruction(game, house.address(), account, owner, analytics, number);
-    task::schedule(house, house_seeds, magic_context, magic_program, &pay, pay_id(game, account), TASK_MS, 1)
+/// Makes the referrer account's payout crank look at what `account` is owed and at `owner`'s
+/// ledger, to pay it if it can be paid.
+pub fn schedule_pay(game: &Pubkey, maker: &Maker, account: &Pubkey, owner: &Pubkey, analytics: &Pubkey, number: u64) -> ProgramResult {
+    let pay = pay_instruction(game, maker.sponsor.address(), account, owner, analytics, number, false);
+    maker.next(&pay, pay_seed(game, account))
 }
 
 /// Settles `owed` lamports from the house ledger into the referrer's: the house signs alone, as

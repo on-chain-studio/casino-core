@@ -10,6 +10,12 @@
 //!
 //! The sponsor pays the crank's rent into the rollup's vault and owns it: only the sponsor may
 //! cancel it, and the rent comes back to the sponsor when it does.
+//!
+//! A fire that cannot run leaves its crank behind, so no fire is made that might not: the rollup
+//! refuses a transaction that names, writable, an account that is not there or not the rollup's
+//! to write. A step that writes an account the program does not keep is therefore made only by
+//! a step that has just looked at it, named read-only, which the rollup always allows; with the
+//! account missing the crank closes itself instead ([`Fire::maker`], [`Maker::next`]).
 
 use crate::chain::*;
 use crate::magicblock::{EPHEMERAL_VAULT_ID, MAGIC_PROGRAM_ID};
@@ -24,7 +30,7 @@ pub const INSTRUCTIONS: Pubkey = Pubkey::from_str_const("Sysvar1nstructions11111
 
 /// The most a crank's creation may take as instruction data: one instruction of some forty
 /// accounts. On the stack, so kept well under a frame.
-const CREATE_DATA: usize = 1536;
+const CREATE_DATA: usize = 2048;
 
 /// Slots the rollup makes in a second. Hydra counts in slots and a program cannot read how long
 /// the rollup's slot is, so it is written down here: 100 on devnet's rollups, as measured on
@@ -73,6 +79,39 @@ impl Fire<'_> {
     /// Closes the crank that fired, its rent going back to `sponsor`.
     pub fn close(&self, sponsor: &AccountInfo, sponsor_seeds: &[&[u8]]) -> ProgramResult {
         cancel(sponsor, sponsor_seeds, self.crank, self.vault, self.magic_program)
+    }
+
+    /// What it takes to put the fire's next step in its own crank's place.
+    pub fn maker<'b>(&'b self, sponsor: &'b AccountInfo, sponsor_seeds: &'b [&'b [u8]]) -> Maker<'b> {
+        Maker { sponsor, sponsor_seeds, crank: self.crank, vault: self.vault, magic_program: self.magic_program }
+    }
+}
+
+/// What making a crank takes: the sponsor, a PDA of the calling program signing by
+/// `sponsor_seeds`, the crank's account, and the rollup's vault and Magic program.
+pub struct Maker<'a> {
+    pub sponsor:       &'a AccountInfo,
+    pub sponsor_seeds: &'a [&'a [u8]],
+    pub crank:         &'a AccountInfo,
+    pub vault:         &'a AccountInfo,
+    pub magic_program: &'a AccountInfo,
+}
+
+impl Maker<'_> {
+    /// Makes the sponsor's crank for `seed` fire `inner` at `start_slot` and then each slot,
+    /// `fires` times in all, in place of whatever crank is there now. Every address a crank is
+    /// made at is one that is made at again — a table's, a player's — so a crank that could not
+    /// fire is gone, its rent with the sponsor, the next time its address is used.
+    pub fn schedule(&self, inner: &Instruction, seed: [u8; 32], start_slot: u64, fires: u64) -> ProgramResult {
+        if self.crank.data_len() != 0 {
+            cancel(self.sponsor, self.sponsor_seeds, self.crank, self.vault, self.magic_program)?;
+        }
+        create(self.sponsor, self.sponsor_seeds, self.crank, self.vault, self.magic_program, inner, seed, start_slot, 1, fires)
+    }
+
+    /// The same, for a step that follows at once: one fire, in the next slot.
+    pub fn next(&self, inner: &Instruction, seed: [u8; 32]) -> ProgramResult {
+        self.schedule(inner, seed, slot()? + 1, 1)
     }
 }
 
@@ -133,25 +172,6 @@ pub fn create(
     };
     let seeds: Vec<Seed> = sponsor_seeds.iter().map(|seed| Seed::from(*seed)).collect();
     ephemeral::create::<CREATE_DATA>(sponsor, crank, vault, magic_program, &args, &[Signer::from(seeds.as_slice())])
-}
-
-/// Makes `sponsor`'s crank for `seed` fire `inner` once, at `start_slot`, in place of whatever
-/// crank is there now.
-#[allow(clippy::too_many_arguments)]
-pub fn schedule(
-    sponsor: &AccountInfo,
-    sponsor_seeds: &[&[u8]],
-    crank: &AccountInfo,
-    vault: &AccountInfo,
-    magic_program: &AccountInfo,
-    inner: &Instruction,
-    seed: [u8; 32],
-    start_slot: u64,
-) -> ProgramResult {
-    if crank.data_len() != 0 {
-        cancel(sponsor, sponsor_seeds, crank, vault, magic_program)?;
-    }
-    create(sponsor, sponsor_seeds, crank, vault, magic_program, inner, seed, start_slot, 1, 1)
 }
 
 /// Closes `sponsor`'s crank, fired out or not, its rent going back to `sponsor`.
