@@ -20,10 +20,10 @@
 //!   [`pay_instruction`], which settles what is owed into the referrer's vault ledger. It is never
 //!   paid at the stake itself, since the referrer's ledger may be closed or delegated elsewhere.
 //!
-//! Nothing signs a task. Each is known by its [`marker`], which the house writes on a player
-//! account as it schedules: the link's and the credit's on the account of the player whose stake
-//! it is, the payout's on the referrer's. So only a task the house scheduled can link, credit or
-//! pay, and each does so once.
+//! Nothing signs a task. The link and the credit are each known by their [`marker`], which the
+//! house writes on the account of the player whose stake it is as it schedules them: only a link
+//! or a credit the house scheduled does anything, and once. The payout carries none
+//! ([`pay_instruction`]).
 
 use borsh::io::{ErrorKind, Read, Result as IoResult, Write};
 use borsh::{BorshDeserialize, BorshSerialize};
@@ -393,7 +393,10 @@ pub fn pay_id(game: &Pubkey, account: &Pubkey) -> u64 {
     task::id(&[game.as_ref(), b"refer-pay", account.as_ref()])
 }
 
-/// The game's payout callback, as its house schedules it. The referrer's account holds its marker.
+/// The game's payout callback, as its house schedules it. It carries no marker and needs none:
+/// it can only pay an account's own owner what the account says they are owed, once, and anyone
+/// may ask for that with a claim. A claim names its account read-only, so there is nowhere a
+/// claim could write one.
 /// Accounts: [house (w), house ledger (w), referrer's account (w), referrer's ledger (w),
 /// vault program, analytics (w)]
 pub fn pay_instruction(game: &Pubkey, house: &Pubkey, account: &Pubkey, owner: &Pubkey, analytics: &Pubkey, number: u64) -> Instruction {
@@ -411,8 +414,7 @@ pub fn pay_instruction(game: &Pubkey, house: &Pubkey, account: &Pubkey, owner: &
     }
 }
 
-/// Schedules paying out what `account` is owed into `owner`'s ledger, paid by the house, its
-/// marker in the slot at `mark_at` of `account`.
+/// Schedules paying out what `account` is owed into `owner`'s ledger, paid by the house.
 #[allow(clippy::too_many_arguments)]
 pub fn schedule_pay(
     game: &Pubkey,
@@ -420,26 +422,13 @@ pub fn schedule_pay(
     house_seeds: &[&[u8]],
     magic_context: &AccountInfo,
     magic_program: &AccountInfo,
-    account: &AccountInfo,
-    mark_at: usize,
+    account: &Pubkey,
     owner: &Pubkey,
     analytics: &Pubkey,
     number: u64,
 ) -> ProgramResult {
-    let pay = pay_instruction(game, house.address(), account.address(), owner, analytics, number);
-    let mark = task::schedule_marked(
-        house, house_seeds, magic_context, magic_program, &pay, pay_id(game, account.address()), TASK_MS, 1,
-    )?;
-    marker::write(account, mark_at, &mark)
-}
-
-/// Whether the payout running is the one the house scheduled for `account`: takes its marker from
-/// the slot at `mark_at` of `account`, which the game has checked is `owner`'s player account.
-pub fn pay_scheduled(
-    game: &Pubkey, house: &Pubkey, account: &AccountInfo, owner: &Pubkey, analytics: &Pubkey, number: u64, mark_at: usize,
-) -> Result<bool, ProgramError> {
-    let pay = pay_instruction(game, house, account.address(), owner, analytics, number);
-    marker::take(account, mark_at, &marker::of_instruction(&pay), 0)
+    let pay = pay_instruction(game, house.address(), account, owner, analytics, number);
+    task::schedule(house, house_seeds, magic_context, magic_program, &pay, pay_id(game, account), TASK_MS, 1)
 }
 
 /// Settles `owed` lamports from the house ledger into the referrer's: the house signs alone, as
