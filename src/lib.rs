@@ -10,8 +10,8 @@
 //! - the admin instructions that stand a program up against the vault and the TEE ([`admin`]);
 //! - the config account as a shelf of published items, and per-mint payout rows for a game's
 //!   analytics ([`shelf`], [`analytics`]).
-//! - the trailer every play account ends in, through which the casino floor shows any game's
-//!   result at its stations ([`observe`]).
+//! - the trailer every play account ends in, which shows what an onlooker would see of a play
+//!   ([`observe`]).
 //! - what a referrer earns, and what MagicBlock Quests may ask about a player ([`referral`],
 //!   [`quests`]).
 //!
@@ -52,6 +52,9 @@ pub mod quests;
 pub mod receipt;
 #[cfg(feature = "program")]
 pub mod referral;
+/// Whether a key may act for a wallet: the wallet's session store at the vault.
+#[cfg(feature = "program")]
+pub mod session;
 #[cfg(feature = "program")]
 pub mod shelf;
 #[cfg(feature = "program")]
