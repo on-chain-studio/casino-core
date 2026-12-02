@@ -2,6 +2,7 @@
 //! identity bound to the requesting program.
 
 use crate::chain::*;
+use crate::ids::{ORACLE_QUEUE, SLOT_HASHES, VRF_PROGRAM};
 use ephemeral_rollups_pinocchio::vrf::{scoped_vrf_identity, RequestRandomness, RequestRandomnessCpi};
 use pinocchio::cpi::{Seed, Signer};
 use pinocchio::instruction::InstructionAccount;
@@ -43,6 +44,15 @@ pub fn request_randomness(
     payer_seeds: &[&[u8]],
     high_priority: bool,
 ) -> ProgramResult {
+    // The payer signs this request — a game's house — so it goes to MagicBlock's VRF program on
+    // its queue and nowhere else: any other program named here would act with that signature.
+    if *vrf_program.address() != VRF_PROGRAM
+        || *oracle_queue.address() != ORACLE_QUEUE
+        || *slot_hashes.address() != SLOT_HASHES
+        || *system_program.address() != SYSTEM_PROGRAM
+    {
+        return Err(ProgramError::IncorrectProgramId);
+    }
     let metas: Vec<InstructionAccount> = callback_accounts
         .iter()
         .map(|meta| InstructionAccount::new(&meta.pubkey, meta.is_writable, meta.is_signer))

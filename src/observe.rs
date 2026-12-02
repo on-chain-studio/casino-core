@@ -10,23 +10,14 @@
 //! how it came out, and what it paid. How the result was drawn, who the player is, and how many
 //! bets they have ever placed stay private.
 //!
-//! When a seated player bets, the client names the floor station as one extra account on the
-//! settle, and the game keeps it as the trailer's `observer` for that bet only. The result
-//! callback then schedules one [`PUBLISH`] on the floor, paid by the game's house: the floor's
-//! cue to copy the result onto the station. A bet without a station clears the observer, so a
-//! player who has left a station stops being published.
-//!
-//! The floor also collects what a slots or bingo play pays, so a player is paid whether or not
-//! their page is open: when the result reaches it with no decision left open, and when the player
-//! is booted from the seat. A game whose plays the floor collects schedules its publish with the
-//! [`collect_metas`] after the publish's own accounts.
+//! A game does not know the floor: it names no station and schedules nothing there. The floor
+//! reads the trailer when it chooses to.
 
 use bytemuck::{Pod, Zeroable};
 
 use crate::chain::*;
-use crate::ids::{CRANK_PROGRAM, EPHEMERAL_VAULT_ID, FLOOR, FLOOR_HOUSE, MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID, VAULT_AUTHORITY, VAULT_PROGRAM};
-use crate::{receipt, task, vault};
-use crate::vrf::SerializableAccountMeta;
+use crate::ids::{CRANK_PROGRAM, EPHEMERAL_VAULT_ID, FLOOR_HOUSE, VAULT_AUTHORITY, VAULT_PROGRAM};
+use crate::{receipt, vault};
 
 /// The trailer's first bytes, and its layout version.
 pub const MAGIC: [u8; 8] = *b"OBSERVE2";
@@ -52,13 +43,6 @@ pub const SETTLED: u8 = 3;
 /// collects the play as it stands.
 pub const FLAG_DECIDING: u8 = 1;
 
-/// The floor's Publish instruction, by number.
-pub const PUBLISH: u64 = 27;
-
-/// The interval a publish is scheduled with. The scheduler fires a new task at once whatever the
-/// interval, and refuses an interval of zero, so the smallest it takes is as good as none.
-pub const PUBLISH_INTERVAL_MS: u64 = 1;
-
 #[repr(C)]
 #[derive(Pod, Zeroable, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Observable {
@@ -78,7 +62,7 @@ pub struct Observable {
     pub stake: u64,
     /// Lamports paid back when the play settled; zero until then.
     pub paid: u64,
-    /// The station watching this bet, or zero for nobody.
+    /// Always zero. It once named a floor station watching the bet; no game writes it now.
     pub observer: [u8; 32],
     /// What the station shows, per kind:
     /// - slots: `[0..32]` the seed;
@@ -127,61 +111,12 @@ impl Observable {
     }
 }
 
-/// The station a settle names after the game's own accounts: the first trailing account, if the
-/// floor owns it. Anything else is no station.
-pub fn observer_from(rest: &[AccountInfo]) -> [u8; 32] {
-    match rest.first() {
-        Some(station) if station.owned_by(&FLOOR) && station.data_len() > 0 => station.address().to_bytes(),
-        _ => [0; 32],
-    }
-}
-
-/// The accounts a reveal's callback needs to schedule a publish, appended to its VRF callback
-/// accounts only when a station is watching.
-pub fn callback_metas(house: &Pubkey) -> [SerializableAccountMeta; 3] {
-    [
-        SerializableAccountMeta { pubkey: *house, is_signer: false, is_writable: true },
-        SerializableAccountMeta { pubkey: MAGIC_CONTEXT_ID, is_signer: false, is_writable: true },
-        SerializableAccountMeta { pubkey: MAGIC_PROGRAM_ID, is_signer: false, is_writable: false },
-    ]
-}
-
-/// Whether a callback's trailing accounts are the three [`callback_metas`] names for `house`.
-pub fn can_publish(house: &Pubkey, rest: &[AccountInfo]) -> bool {
-    matches!(rest, [h, context, magic, ..]
-        if h.address() == house && context.address() == &MAGIC_CONTEXT_ID && magic.address() == &MAGIC_PROGRAM_ID)
-}
-
 /// The signer the rollup's scheduler fires a task with, for the PDA that paid for it.
 pub fn executor(payer: &Pubkey) -> Pubkey {
     Pubkey::find_program_address(&[b"crank-executor", payer.as_ref()], &CRANK_PROGRAM).0
 }
 
-/// The floor link of a wallet: private, and the floor's own record of where its avatar sits.
-pub fn link(human: &[u8; 32]) -> Pubkey {
-    Pubkey::find_program_address(&[b"link", human], &FLOOR).0
-}
-
-/// The floor's Publish for one play, as the game's house schedules it.
-/// Accounts: [executor(house) (s), station (w), link, play, floor house (w), magic context (w),
-/// magic program].
-pub fn publish_instruction(house: &Pubkey, station: &Pubkey, human: &[u8; 32], play: &Pubkey) -> Instruction {
-    Instruction {
-        program_id: FLOOR,
-        accounts: vec![
-            AccountMeta::new_readonly(executor(house), true),
-            AccountMeta::new(*station, false),
-            AccountMeta::new_readonly(link(human), false),
-            AccountMeta::new_readonly(*play, false),
-            AccountMeta::new(FLOOR_HOUSE, false),
-            AccountMeta::new(MAGIC_CONTEXT_ID, false),
-            AccountMeta::new_readonly(MAGIC_PROGRAM_ID, false),
-        ],
-        data: PUBLISH.to_le_bytes().to_vec(),
-    }
-}
-
-/// What the floor needs, after a publish's own accounts or a seat timer's, to collect `human`'s
+/// What the floor needs to collect `human`'s
 /// play at `game` itself: the game's collect, with the floor's house as its consenter, then the
 /// vault's settle of the receipt it makes. `house` is the game's house and `analytics` its
 /// analytics account. The floor's own receipt at the game is keyed to the floor's house, which
@@ -206,53 +141,6 @@ pub fn collect_metas(game: &Pubkey, house: &Pubkey, human: &Pubkey, analytics: &
 
 /// How many accounts [`collect_metas`] names.
 pub const COLLECT_ACCOUNTS: usize = 11;
-
-/// The task id a play's publish runs under: one per play account, so a newer result replaces a
-/// publish still waiting to fire.
-pub fn publish_id(game: &Pubkey, play: &Pubkey) -> u64 {
-    task::id(&[game.as_ref(), b"publish", play.as_ref()])
-}
-
-/// Schedules one floor Publish for `play`, fired once and at once. `house` pays and signs by
-/// `house_seeds`; a floor that sees no seat for this player behind `observer` does nothing.
-#[allow(clippy::too_many_arguments)]
-pub fn schedule_publish(
-    game: &Pubkey,
-    house: &AccountInfo,
-    house_seeds: &[&[u8]],
-    magic_context: &AccountInfo,
-    magic_program: &AccountInfo,
-    play: &AccountInfo,
-    observer: &[u8; 32],
-    human: &[u8; 32],
-) -> ProgramResult {
-    let station = Pubkey::new_from_array(*observer);
-    let inner = publish_instruction(house.address(), &station, human, play.address());
-    task::schedule(house, house_seeds, magic_context, magic_program, &inner, publish_id(game, play.address()), PUBLISH_INTERVAL_MS, 1)
-}
-
-/// As [`schedule_publish`], with the floor's [`collect_metas`] for the play after the publish's
-/// own accounts, so the floor can collect it when the result lands. The play is writable here.
-#[allow(clippy::too_many_arguments)]
-pub fn schedule_publish_collecting(
-    game: &Pubkey,
-    house: &AccountInfo,
-    house_seeds: &[&[u8]],
-    magic_context: &AccountInfo,
-    magic_program: &AccountInfo,
-    play: &AccountInfo,
-    observer: &[u8; 32],
-    human: &[u8; 32],
-    analytics: &Pubkey,
-) -> ProgramResult {
-    let station = Pubkey::new_from_array(*observer);
-    let mut inner = publish_instruction(house.address(), &station, human, play.address());
-    // The collect's callback marks the play collected, and the vault passes it on only as
-    // writable as it arrived.
-    inner.accounts[3].is_writable = true;
-    inner.accounts.extend(collect_metas(game, house.address(), &Pubkey::new_from_array(*human), analytics));
-    task::schedule(house, house_seeds, magic_context, magic_program, &inner, publish_id(game, play.address()), PUBLISH_INTERVAL_MS, 1)
-}
 
 #[cfg(test)]
 mod tests {
@@ -304,37 +192,5 @@ mod tests {
         old[at..at + 8].copy_from_slice(b"OBSERVE1");
         assert_eq!(Observable::read(&old), None, "the first layout is not read as this one");
         assert_eq!(Observable::read(&[0; 12]), None, "shorter than a trailer");
-    }
-
-    #[test]
-    fn a_publish_is_scheduled_with_an_interval_the_scheduler_accepts() {
-        // MagicBlock's ScheduleTask refuses intervals outside 1..=4294967294 ms.
-        assert!((1..=4_294_967_294).contains(&PUBLISH_INTERVAL_MS));
-    }
-
-    #[test]
-    fn the_floor_constants_agree_with_their_derivations() {
-        assert_eq!(FLOOR_HOUSE, Pubkey::find_program_address(&[b"house"], &FLOOR).0);
-    }
-
-    #[test]
-    fn a_publish_names_the_station_the_link_and_the_play() {
-        let house = Pubkey::new_from_array([1; 32]);
-        let station = Pubkey::new_from_array([2; 32]);
-        let play = Pubkey::new_from_array([3; 32]);
-        let ix = publish_instruction(&house, &station, &[4; 32], &play);
-        assert_eq!(ix.program_id, FLOOR);
-        assert_eq!(ix.data, 27u64.to_le_bytes());
-        let keys: Vec<_> = ix.accounts.iter().map(|m| (m.pubkey, m.is_signer, m.is_writable)).collect();
-        assert_eq!(keys, vec![
-            (executor(&house), true, false),
-            (station, false, true),
-            (link(&[4; 32]), false, false),
-            (play, false, false),
-            (FLOOR_HOUSE, false, true),
-            (MAGIC_CONTEXT_ID, false, true),
-            (MAGIC_PROGRAM_ID, false, false),
-        ]);
-        assert_ne!(publish_id(&FLOOR, &play), publish_id(&FLOOR, &station));
     }
 }

@@ -21,6 +21,10 @@ pub const PERMISSION_PROGRAM: Pubkey = Pubkey::from_str_const("ACLseoPoyC3cBqoUt
 /// MagicBlock VRF program. Callbacks are signed by the scoped identity `["identity", program]`
 /// at the VRF program — `vrf::scoped_identity`.
 pub const VRF_PROGRAM: Pubkey = Pubkey::from_str_const("Vrf1RNUjXmQGjmQrQLvJHs9SNkvDJEsRVFPkfSQUwGz");
+/// The rollup's VRF oracle queue: the one a request made inside a rollup goes to, on devnet and
+/// mainnet alike.
+pub const ORACLE_QUEUE: Pubkey = Pubkey::from_str_const("5hBR571xnXppuCPveTrctfTU7tJLSN94nq7kv7FRK5Tc");
+pub const SLOT_HASHES: Pubkey = Pubkey::from_str_const("SysvarS1otHashes111111111111111111111111111");
 
 /// The ops key: every game's upgrade authority, and so kept private anyway. It is the only key the
 /// games that override [`crate::Casino::ADMINS`] with [`OPS_ONLY`] accept for admin instructions.
