@@ -32,7 +32,7 @@ pub const OPS_KEY: Pubkey = Pubkey::from_str_const("devkDCABaxVfBw2MVzhU4FtnZeG4
 /// admin sets — dropping it locks mainnet out of its own games.
 pub const CASINO_ADMIN: Pubkey = Pubkey::from_str_const("2wpqngzMS3CUu6LMaL6M3ykgBGPoXRwP4Ps8TLhx5FZH");
 /// The dev key, handled like a hot wallet.
-pub const DEV_KEY: Pubkey = Pubkey::from_str_const("691aFvKMnHXrMSgqk6G8izoCbVZTmkrRcu8xCeMKfPh1");
+pub const DEV_KEY: Pubkey = Pubkey::from_str_const("devXX1gTXh7fNSsbhrcVHGR2qmPnQD6TZRcNaUtxvKp");
 
 /// Every key allowed to sign admin instructions, unless a game says otherwise by overriding
 /// [`crate::Casino::ADMINS`]: the dev key and both ops keys. The games that have moved to the ops
