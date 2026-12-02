@@ -253,9 +253,36 @@ pub fn credit_instruction(
     }
 }
 
+/// The room a player's account keeps for its credit: the credit's marker, then what is pending —
+/// the lamports scheduled for the player's referrer that have not landed yet.
+pub const CREDIT_SLOT: usize = marker::SIZE + 8;
+
+/// What a credit scheduled now carries: its own `amount`, on top of what a credit still waiting
+/// in the slot was to bring. `held` is the slot's marker, `pending` the amount beside it.
+pub fn merged(held: &marker::Marker, pending: u64, amount: u64) -> Option<u64> {
+    if held == &[0; marker::SIZE] { Some(amount) } else { pending.checked_add(amount) }
+}
+
+fn pending(play: &AccountInfo, mark_at: usize) -> Result<(marker::Marker, u64), ProgramError> {
+    let data = play.try_borrow()?;
+    let slot = data.get(mark_at..mark_at + CREDIT_SLOT).ok_or(ProgramError::AccountDataTooSmall)?;
+    Ok((slot[..marker::SIZE].try_into().unwrap(), u64::from_le_bytes(slot[marker::SIZE..].try_into().unwrap())))
+}
+
+fn set_pending(play: &AccountInfo, mark_at: usize, amount: u64) -> ProgramResult {
+    play.try_borrow_mut_data()?
+        .get_mut(mark_at + marker::SIZE..mark_at + CREDIT_SLOT)
+        .ok_or(ProgramError::AccountDataTooSmall)?
+        .copy_from_slice(&amount.to_le_bytes());
+    Ok(())
+}
+
 /// Schedules the credit of `cut(stake)` to the referrer's `account`, paid by the house; with
 /// `link`, also linking the player's account to it, which is worth a task even at no cut. Its
-/// marker goes in the slot at `mark_at` of `play`, the player's account.
+/// marker and its amount go in the [`CREDIT_SLOT`] at `mark_at` of `play`, the player's account.
+///
+/// A credit still waiting there has not landed: this one carries its amount too and takes its
+/// place, so the one that was waiting no longer matches the marker and does nothing.
 #[allow(clippy::too_many_arguments)]
 pub fn schedule_credit(
     game: &Pubkey,
@@ -275,22 +302,30 @@ pub fn schedule_credit(
     if amount == 0 && !link {
         return Ok(());
     }
+    let (held, waiting) = pending(play, mark_at)?;
+    let amount = merged(&held, waiting, amount).ok_or(ProgramError::ArithmeticOverflow)?;
     let credit = credit_instruction(game, house.address(), account, analytics, number, amount, play.address(), link);
     let mark = task::schedule_marked(
         house, house_seeds, magic_context, magic_program, &credit, credit_id(game, play.address(), generation), TASK_MS, 1,
     )?;
-    marker::write(play, mark_at, &mark)
+    marker::write(play, mark_at, &mark)?;
+    set_pending(play, mark_at, amount)
 }
 
 /// Whether the credit running is the one the house scheduled for `play`: takes its marker from the
-/// slot at `mark_at` of `play`, which the game has checked is one of its player accounts.
+/// slot at `mark_at` of `play`, which the game has checked is one of its player accounts, and
+/// with it what was pending.
 #[allow(clippy::too_many_arguments)]
 pub fn credit_scheduled(
     game: &Pubkey, house: &Pubkey, account: &Pubkey, analytics: &Pubkey, number: u64, amount: u64, play: &AccountInfo, link: bool,
     mark_at: usize,
 ) -> Result<bool, ProgramError> {
     let credit = credit_instruction(game, house, account, analytics, number, amount, play.address(), link);
-    marker::take(play, mark_at, &marker::of_instruction(&credit), 0)
+    if !marker::take(play, mark_at, &marker::of_instruction(&credit), 0)? {
+        return Ok(false);
+    }
+    set_pending(play, mark_at, 0)?;
+    Ok(true)
 }
 
 /// The link for one stake, beside its credit: the two never replace each other.
@@ -447,6 +482,15 @@ pub fn pay(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_credit_carries_what_was_waiting() {
+        assert_eq!(merged(&[0; 32], 0, 50_000), Some(50_000));
+        assert_eq!(merged(&[0; 32], 7, 50_000), Some(50_000), "no marker, nothing waiting");
+        assert_eq!(merged(&[1; 32], 50_000, 20_000), Some(70_000));
+        assert_eq!(merged(&[1; 32], 0, 0), Some(0), "a link at no cut");
+        assert_eq!(merged(&[1; 32], u64::MAX, 1), None);
+    }
 
     #[test]
     fn cut_is_one_percent() {
