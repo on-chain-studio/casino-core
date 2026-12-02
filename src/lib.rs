@@ -46,6 +46,9 @@ pub mod pda;
 pub mod permission;
 #[cfg(feature = "program")]
 pub mod receipt;
+/// Whether a key may act for a wallet: the wallet's session store at the vault.
+#[cfg(feature = "program")]
+pub mod session;
 #[cfg(feature = "program")]
 pub mod shelf;
 #[cfg(feature = "program")]
