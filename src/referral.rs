@@ -20,8 +20,10 @@
 //!   [`pay_instruction`], which settles what is owed into the referrer's vault ledger. It is never
 //!   paid at the stake itself, since the referrer's ledger may be closed or delegated elsewhere.
 //!
-//! Every task is signed by the house's executor, so only a task the house scheduled can link,
-//! credit or pay; [`require_executor`] is the check.
+//! Nothing signs a task. Each is known by its [`marker`], which the house writes on a player
+//! account as it schedules: the link's and the credit's on the account of the player whose stake
+//! it is, the payout's on the referrer's. So only a task the house scheduled can link, credit or
+//! pay, and each does so once.
 
 use borsh::io::{ErrorKind, Read, Result as IoResult, Write};
 use borsh::{BorshDeserialize, BorshSerialize};
@@ -30,7 +32,7 @@ use bytemuck::{Pod, Zeroable};
 use crate::chain::*;
 use crate::ids::VAULT_PROGRAM;
 use crate::ids::{EPHEMERAL_VAULT_ID, MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID};
-use crate::{observe, task, vault, CoreError};
+use crate::{marker, task, vault};
 
 /// The section's first bytes, and its layout version.
 pub const MAGIC: [u8; 8] = *b"REFER001";
@@ -208,18 +210,6 @@ pub fn take_owed(section: &mut Referral, counters: Option<&mut Counters>) -> u64
     owed
 }
 
-/// A task callback's proof that the house scheduled it: the scheduler signs each task it fires
-/// with the payer's executor.
-pub fn require_executor(executor: &AccountInfo, house: &AccountInfo) -> ProgramResult {
-    if !executor.is_signer() {
-        return Err(ProgramError::MissingRequiredSignature);
-    }
-    if *executor.address() != observe::executor(house.address()) {
-        return Err(CoreError::Unauthorized.into());
-    }
-    Ok(())
-}
-
 /// The magic context and program among a callback's trailing accounts, which a game needs to
 /// schedule from a callback whose accounts the client supplied.
 pub fn magic_accounts<'a>(rest: &'a [AccountInfo]) -> Option<(&'a AccountInfo, &'a AccountInfo)> {
@@ -236,32 +226,36 @@ pub fn credit_id(game: &Pubkey, play: &Pubkey, generation: u64) -> u64 {
 
 /// The game's credit callback, as its house schedules it. It carries what growing the referrer's
 /// account takes: a referrer whose account is from before referrals is grown to the layout by
-/// their first credit, the house sponsoring the rent, rather than missing it. A credit that links
-/// also names the player's account, which it links to the referrer's if that exists.
-/// Accounts: [executor(house) (s), house (w), referrer's account (w), analytics (w),
-/// ephemeral vault (w), magic program, player's account (w)?]
-/// Data: the instruction number, then the amount.
+/// their first credit, the house sponsoring the rent, rather than missing it. It names the account
+/// of the player whose stake it is, which holds its marker; a credit that links also links that
+/// account to the referrer's, if the referrer's exists.
+/// Accounts: [house (w), referrer's account (w), analytics (w), ephemeral vault (w),
+/// magic program, player's account (w)]
+/// Data: the instruction number, then the amount and whether it links.
+#[allow(clippy::too_many_arguments)]
 pub fn credit_instruction(
-    game: &Pubkey, house: &Pubkey, account: &Pubkey, analytics: &Pubkey, number: u64, amount: u64, link: Option<&Pubkey>,
+    game: &Pubkey, house: &Pubkey, account: &Pubkey, analytics: &Pubkey, number: u64, amount: u64, play: &Pubkey, link: bool,
 ) -> Instruction {
     let mut data = number.to_le_bytes().to_vec();
     data.extend_from_slice(&amount.to_le_bytes());
-    let mut accounts = vec![
-        AccountMeta::new_readonly(observe::executor(house), true),
-        AccountMeta::new(*house, false),
-        AccountMeta::new(*account, false),
-        AccountMeta::new(*analytics, false),
-        AccountMeta::new(EPHEMERAL_VAULT_ID, false),
-        AccountMeta::new_readonly(MAGIC_PROGRAM_ID, false),
-    ];
-    if let Some(play) = link {
-        accounts.push(AccountMeta::new(*play, false));
+    data.push(link as u8);
+    Instruction {
+        program_id: *game,
+        accounts: vec![
+            AccountMeta::new(*house, false),
+            AccountMeta::new(*account, false),
+            AccountMeta::new(*analytics, false),
+            AccountMeta::new(EPHEMERAL_VAULT_ID, false),
+            AccountMeta::new_readonly(MAGIC_PROGRAM_ID, false),
+            AccountMeta::new(*play, false),
+        ],
+        data,
     }
-    Instruction { program_id: *game, accounts, data }
 }
 
 /// Schedules the credit of `cut(stake)` to the referrer's `account`, paid by the house; with
-/// `link`, also linking that player's account to it, which is worth a task even at no cut.
+/// `link`, also linking the player's account to it, which is worth a task even at no cut. Its
+/// marker goes in the slot at `mark_at` of `play`, the player's account.
 #[allow(clippy::too_many_arguments)]
 pub fn schedule_credit(
     game: &Pubkey,
@@ -269,7 +263,8 @@ pub fn schedule_credit(
     house_seeds: &[&[u8]],
     magic_context: &AccountInfo,
     magic_program: &AccountInfo,
-    play: &Pubkey,
+    play: &AccountInfo,
+    mark_at: usize,
     generation: u64,
     account: &Pubkey,
     analytics: &Pubkey,
@@ -280,8 +275,22 @@ pub fn schedule_credit(
     if amount == 0 && !link {
         return Ok(());
     }
-    let credit = credit_instruction(game, house.address(), account, analytics, number, amount, link.then_some(play));
-    task::schedule(house, house_seeds, magic_context, magic_program, &credit, credit_id(game, play, generation), TASK_MS, 1)
+    let credit = credit_instruction(game, house.address(), account, analytics, number, amount, play.address(), link);
+    let mark = task::schedule_marked(
+        house, house_seeds, magic_context, magic_program, &credit, credit_id(game, play.address(), generation), TASK_MS, 1,
+    )?;
+    marker::write(play, mark_at, &mark)
+}
+
+/// Whether the credit running is the one the house scheduled for `play`: takes its marker from the
+/// slot at `mark_at` of `play`, which the game has checked is one of its player accounts.
+#[allow(clippy::too_many_arguments)]
+pub fn credit_scheduled(
+    game: &Pubkey, house: &Pubkey, account: &Pubkey, analytics: &Pubkey, number: u64, amount: u64, play: &AccountInfo, link: bool,
+    mark_at: usize,
+) -> Result<bool, ProgramError> {
+    let credit = credit_instruction(game, house, account, analytics, number, amount, play.address(), link);
+    marker::take(play, mark_at, &marker::of_instruction(&credit), 0)
 }
 
 /// The link for one stake, beside its credit: the two never replace each other.
@@ -290,8 +299,8 @@ pub fn link_id(game: &Pubkey, play: &Pubkey, generation: u64) -> u64 {
 }
 
 /// The game's link callback, as its house schedules it for an unlinked player who named a code.
-/// Accounts: [executor(house) (s), house (w), code, player's account, magic context (w),
-/// magic program]
+/// The player's account holds its marker, and the marker of the credit it schedules.
+/// Accounts: [house (w), code, player's account (w), magic context (w), magic program]
 /// Data: the instruction number, then the amount the credit will carry and the stake's generation.
 pub fn link_instruction(
     game: &Pubkey, house: &Pubkey, code: &Pubkey, play: &Pubkey, number: u64, amount: u64, generation: u64,
@@ -302,10 +311,9 @@ pub fn link_instruction(
     Instruction {
         program_id: *game,
         accounts: vec![
-            AccountMeta::new_readonly(observe::executor(house), true),
             AccountMeta::new(*house, false),
             AccountMeta::new_readonly(*code, false),
-            AccountMeta::new_readonly(*play, false),
+            AccountMeta::new(*play, false),
             AccountMeta::new(MAGIC_CONTEXT_ID, false),
             AccountMeta::new_readonly(MAGIC_PROGRAM_ID, false),
         ],
@@ -313,8 +321,8 @@ pub fn link_instruction(
     }
 }
 
-/// Schedules the link of `play` through `code`, paid by the house. A code naming the player's own
-/// account is not worth a task.
+/// Schedules the link of `play` through `code`, paid by the house, its marker in the slot at
+/// `mark_at` of `play`. A code naming the player's own account is not worth a task.
 #[allow(clippy::too_many_arguments)]
 pub fn schedule_link(
     game: &Pubkey,
@@ -323,24 +331,29 @@ pub fn schedule_link(
     magic_context: &AccountInfo,
     magic_program: &AccountInfo,
     code: &Pubkey,
-    play: &Pubkey,
+    play: &AccountInfo,
+    mark_at: usize,
     generation: u64,
     number: u64,
     amount: u64,
 ) -> ProgramResult {
-    if code == play || *code == Pubkey::default() {
+    if code == play.address() || *code == Pubkey::default() {
         return Ok(());
     }
-    let link = link_instruction(game, house.address(), code, play, number, amount, generation);
-    task::schedule(house, house_seeds, magic_context, magic_program, &link, link_id(game, play, generation), TASK_MS, 1)
+    let link = link_instruction(game, house.address(), code, play.address(), number, amount, generation);
+    let mark = task::schedule_marked(
+        house, house_seeds, magic_context, magic_program, &link, link_id(game, play.address(), generation), TASK_MS, 1,
+    )?;
+    marker::write(play, mark_at, &mark)
 }
 
 /// The link task's body: the code's owner, their account in this game under `seed`, and the
-/// credit that links to it if it exists. A code naming no one, or the player, links nothing.
+/// credit that links to it if it exists. A code naming no one, or the player, links nothing; a
+/// link the house did not schedule (no marker in the slot at `link_at` of `play`) does nothing.
+/// The credit's marker goes in the slot at `credit_at`.
 #[allow(clippy::too_many_arguments)]
 pub fn link(
     game: &Pubkey,
-    executor: &AccountInfo,
     house: &AccountInfo,
     house_seeds: &[&[u8]],
     code: &AccountInfo,
@@ -349,12 +362,18 @@ pub fn link(
     magic_program: &AccountInfo,
     seed: &[u8],
     analytics: &Pubkey,
+    link_number: u64,
     credit_number: u64,
     amount: u64,
     generation: u64,
+    link_at: usize,
+    credit_at: usize,
 ) -> ProgramResult {
-    require_executor(executor, house)?;
     if !play.owned_by(game) {
+        return Ok(());
+    }
+    let scheduled = link_instruction(game, house.address(), code.address(), play.address(), link_number, amount, generation);
+    if !marker::take(play, link_at, &marker::of_instruction(&scheduled), 0)? {
         return Ok(());
     }
     let player: [u8; 32] = match play.try_borrow()?.get(OWNER_AT..OWNER_AT + 32) {
@@ -364,7 +383,7 @@ pub fn link(
     let Some(owner) = code_owner(&code.try_borrow()?, &player) else { return Ok(()) };
     let (account, _) = Pubkey::find_program_address(&[seed, &owner], game);
     schedule_credit(
-        game, house, house_seeds, magic_context, magic_program, play.address(), generation, &account,
+        game, house, house_seeds, magic_context, magic_program, play, credit_at, generation, &account,
         analytics, credit_number, amount, true,
     )
 }
@@ -374,14 +393,13 @@ pub fn pay_id(game: &Pubkey, account: &Pubkey) -> u64 {
     task::id(&[game.as_ref(), b"refer-pay", account.as_ref()])
 }
 
-/// The game's payout callback, as its house schedules it.
-/// Accounts: [executor(house) (s), house (w), house ledger (w), referrer's account (w),
-/// referrer's ledger (w), vault program, analytics (w)]
+/// The game's payout callback, as its house schedules it. The referrer's account holds its marker.
+/// Accounts: [house (w), house ledger (w), referrer's account (w), referrer's ledger (w),
+/// vault program, analytics (w)]
 pub fn pay_instruction(game: &Pubkey, house: &Pubkey, account: &Pubkey, owner: &Pubkey, analytics: &Pubkey, number: u64) -> Instruction {
     Instruction {
         program_id: *game,
         accounts: vec![
-            AccountMeta::new_readonly(observe::executor(house), true),
             AccountMeta::new(*house, false),
             AccountMeta::new(vault::ledger(house), false),
             AccountMeta::new(*account, false),
@@ -393,7 +411,8 @@ pub fn pay_instruction(game: &Pubkey, house: &Pubkey, account: &Pubkey, owner: &
     }
 }
 
-/// Schedules paying out what `account` is owed into `owner`'s ledger, paid by the house.
+/// Schedules paying out what `account` is owed into `owner`'s ledger, paid by the house, its
+/// marker in the slot at `mark_at` of `account`.
 #[allow(clippy::too_many_arguments)]
 pub fn schedule_pay(
     game: &Pubkey,
@@ -401,13 +420,26 @@ pub fn schedule_pay(
     house_seeds: &[&[u8]],
     magic_context: &AccountInfo,
     magic_program: &AccountInfo,
-    account: &Pubkey,
+    account: &AccountInfo,
+    mark_at: usize,
     owner: &Pubkey,
     analytics: &Pubkey,
     number: u64,
 ) -> ProgramResult {
-    let pay = pay_instruction(game, house.address(), account, owner, analytics, number);
-    task::schedule(house, house_seeds, magic_context, magic_program, &pay, pay_id(game, account), TASK_MS, 1)
+    let pay = pay_instruction(game, house.address(), account.address(), owner, analytics, number);
+    let mark = task::schedule_marked(
+        house, house_seeds, magic_context, magic_program, &pay, pay_id(game, account.address()), TASK_MS, 1,
+    )?;
+    marker::write(account, mark_at, &mark)
+}
+
+/// Whether the payout running is the one the house scheduled for `account`: takes its marker from
+/// the slot at `mark_at` of `account`, which the game has checked is `owner`'s player account.
+pub fn pay_scheduled(
+    game: &Pubkey, house: &Pubkey, account: &AccountInfo, owner: &Pubkey, analytics: &Pubkey, number: u64, mark_at: usize,
+) -> Result<bool, ProgramError> {
+    let pay = pay_instruction(game, house, account.address(), owner, analytics, number);
+    marker::take(account, mark_at, &marker::of_instruction(&pay), 0)
 }
 
 /// Settles `owed` lamports from the house ledger into the referrer's: the house signs alone, as

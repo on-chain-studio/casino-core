@@ -14,10 +14,16 @@
 //!
 //! The crate calls this scheduler "legacy" next to its hydra crank; it is the one the validator
 //! runs for us today.
+//!
+//! A validator from 2.0 on refuses a task whose instruction names a signer, so nothing signs a
+//! fire: [`schedule_marked`] is how the house schedules, and the [`marker`] it returns is how the
+//! fire is known. It is also the one place that knows which scheduler runs the task: the day the
+//! house makes its own cranks instead, only this changes.
 #![allow(deprecated)]
 
 use crate::chain::*;
 use crate::magicblock::MAGIC_PROGRAM_ID;
+use crate::marker::{self, Marker};
 use ephemeral_rollups_pinocchio::crank::{CancelCrankCpi, CrankInstruction, ScheduleCrankArgs, ScheduleCrankCpi};
 use pinocchio::cpi::{Seed, Signer};
 use pinocchio::instruction::InstructionAccount;
@@ -59,6 +65,26 @@ pub fn schedule(
     let mut data = vec![0u8; cpi.serialized_size()];
     let seeds: Vec<Seed> = payer_seeds.iter().map(|seed| Seed::from(*seed)).collect();
     cpi.invoke_signed::<2>(&mut data, &[Signer::from(seeds.as_slice())])
+}
+
+/// As [`schedule`], for an instruction nobody signs: returns the marker the caller writes where
+/// that instruction will look for it. An instruction naming a signer is refused.
+#[allow(clippy::too_many_arguments)]
+pub fn schedule_marked(
+    payer: &AccountInfo,
+    payer_seeds: &[&[u8]],
+    magic_context: &AccountInfo,
+    magic_program: &AccountInfo,
+    inner: &Instruction,
+    id: u64,
+    interval_ms: u64,
+    iterations: u64,
+) -> Result<Marker, ProgramError> {
+    if inner.accounts.iter().any(|meta| meta.is_signer) {
+        return Err(ProgramError::InvalidArgument);
+    }
+    schedule(payer, payer_seeds, magic_context, magic_program, inner, id, interval_ms, iterations)?;
+    Ok(marker::of_instruction(inner))
 }
 
 /// Cancels a task this payer scheduled.

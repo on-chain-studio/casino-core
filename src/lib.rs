@@ -37,6 +37,9 @@ pub mod error;
 pub mod ids;
 #[cfg(feature = "program")]
 pub mod magicblock;
+/// The marker a scheduled instruction is known by, in place of a signature.
+#[cfg(feature = "program")]
+pub mod marker;
 #[cfg(feature = "program")]
 pub mod observe;
 #[cfg(feature = "program")]
