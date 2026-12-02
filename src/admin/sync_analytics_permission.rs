@@ -6,8 +6,8 @@ use crate::chain::*;
 use crate::ids::PERMISSION_PROGRAM;
 use crate::{pda, permission, Casino};
 
-/// Rewrites the analytics permission to name exactly `members`, dropping anyone else. Admin only,
-/// and a no-op when it already does.
+/// Rewrites the analytics permission to name exactly [`Casino::analytics_members`], dropping
+/// anyone else. Admin only, and a no-op when it already does.
 ///
 /// `initialize` creates the permission once and never touches it again, so a reader list changed
 /// after a deploy reaches the live account only through here: `add_caller` can add a key but
@@ -26,7 +26,6 @@ impl SyncAnalyticsPermission {
         analytics: &AccountInfo,
         permission: &AccountInfo,
         permission_program: &AccountInfo,
-        members: Vec<Pubkey>,
     ) -> ProgramResult {
         C::require_admin(admin)?;
         let bump = pda::validate(&C::ID, analytics, &[b"analytics"])?;
@@ -37,8 +36,10 @@ impl SyncAnalyticsPermission {
             return Err(ProgramError::InvalidSeeds);
         }
 
-        let wanted: Vec<Member> =
-            members.into_iter().map(|pubkey| Member { flags: MemberFlags::default(), pubkey }).collect();
+        let wanted: Vec<Member> = C::analytics_members()
+            .into_iter()
+            .map(|pubkey| Member { flags: MemberFlags::default(), pubkey })
+            .collect();
         {
             let data = permission.try_borrow()?;
             let current = Permission::try_from_slice(&data)?;

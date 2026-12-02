@@ -99,6 +99,14 @@ pub trait Casino {
         Self::ADMINS.contains(key)
     }
 
+    /// Who the analytics permission names, unless the game says otherwise: the program and the
+    /// vault, which are top-level over the settles that write the counters, then both ops keys,
+    /// which read the books, and the casino floor. `initialize` creates the permission with
+    /// these; `SyncAnalyticsPermission` brings a live one back to them.
+    fn analytics_members() -> Vec<Pubkey> {
+        permission::members(&Self::ID, &[ids::OPS_KEY, ids::CASINO_ADMIN, ids::FLOOR])
+    }
+
     /// The admin gate every admin instruction opens with. The error is `MissingRequiredSignature`
     /// for a stranger as much as for an unsigned admin — the gate is one check, and says so.
     fn require_admin(admin: &AccountInfo) -> ProgramResult {
