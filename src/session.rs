@@ -2,8 +2,9 @@
 //! for each program. It lives on basenet and is never delegated, so the rollup holds a read-only
 //! copy, and any program may read it. Layout pinned by the vault's `state/session.rs`.
 //!
-//! A program keeps the wallet and nothing else. Whoever signs is checked against the wallet's
-//! store there and then: a session key is temporary, and is never written into an account.
+//! Who may act for a wallet is one rule for every game, `guard::acts_for`: the wallet, the key
+//! written on the play — the last one proved, good for the whole play — or a key this store
+//! allows now, which then takes its place.
 
 use crate::chain::*;
 use crate::error::CoreError;
@@ -46,16 +47,4 @@ pub fn allows(store: &AccountInfo, program: &Pubkey, human: &[u8; 32], key: &Pub
         return Ok(temporary || (0..RING).any(|r| entry[72 + r * 32..104 + r * 32] == *key));
     }
     Ok(false)
-}
-
-/// Whether `signer` may act for the wallet `human` at `program`: it signed, and it is the wallet
-/// or a key the wallet's `store` allows there now.
-pub fn acts_for(signer: &AccountInfo, store: &AccountInfo, program: &Pubkey, human: &[u8; 32]) -> Result<bool, ProgramError> {
-    if !signer.is_signer() {
-        return Ok(false);
-    }
-    if signer.address().as_ref() == human {
-        return Ok(true);
-    }
-    allows(store, program, human, signer.address(), unix_timestamp()?)
 }

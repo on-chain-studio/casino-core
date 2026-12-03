@@ -17,7 +17,7 @@ scratch cards, video bingo and blackjack all stand on it.
 | `shelf` | A game's `["config"]` account as a shelf of published items — machines, cards — and its growth. |
 | `analytics`, `pda`, `error` | Per-mint payout rows, PDA validation and rent, the shared error codes. |
 | `admin` | The instructions that open, fund, delegate and close a game's ledgers, grow its shelf, and close a stranded player account. |
-| `guard` | The checks an instruction makes on the accounts it is handed: a fixed account against its constant, a signer against the wallet it acts for. |
+| `guard` | The checks an instruction makes on the accounts it is handed: a fixed account against its constant, and the one rule for who may act for a wallet (`acts_for`: the wallet, the key written on the play, or a key the session store allows now, which takes its place). |
 | `request` | A receipt request and its settle: the accounts every request opens its receipt over, and every settle callback's first check. |
 | `play` | A game's account per player (`Play`, `Quested`, `Referred`) and the instructions every game answers the same way over it: its permission, the quest lookups, the referral tasks. |
 | `rng` | xoroshiro128++ seeded through splitmix64 — the stream a game engine draws from, on chain and in the client. |
