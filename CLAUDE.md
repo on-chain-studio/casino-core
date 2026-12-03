@@ -12,7 +12,7 @@ It is a library only: no program entrypoint, no cli, no deploy.
 - `src/marker.rs` — markers: how a scheduled instruction proves the house scheduled it, with no signer.
 - `src/task.rs`, `src/vrf.rs`, `src/magicblock.rs`, `src/permission.rs` — scheduler, VRF, delegation, TEE permissions (through `ephemeral-rollups-pinocchio`).
 - `src/play/` — the per-player account traits (`Play`, `Quested`, `Referred`) and shared play instructions (referrals, quest lookups, permission upgrade).
-- `src/admin/` — shared operator instructions: ledgers, treasuries, delegation, privacy, analytics, callers.
+- `src/admin/` — shared operator instructions: ledgers, treasuries, delegation, privacy, analytics, callers. `write_account.rs` is the devnet-only raw write; it refuses everything unless the `devnet` feature is on.
 - `src/shelf.rs`, `src/analytics.rs`, `src/observe.rs`, `src/referral.rs`, `src/quests.rs` — config shelf, payout rows, play trailer, referral and quest data.
 - `src/chain.rs`, `src/ids.rs`, `src/pda.rs`, `src/error.rs` — Pinocchio types, pinned program ids and admin keys, PDA checks, `CoreError`.
 - `src/rng.rs` — xoroshiro128++; the only module left with `--no-default-features`.
@@ -31,6 +31,7 @@ It is a library only: no program entrypoint, no cli, no deploy.
 - Included instructions are written against `Self`; each game gives them its own numbers.
 - 200k compute units is the hard limit. Never raise it; scheduled instructions run at the default.
 - Direct lamport writes come after the last CPI.
+- The `devnet` feature is never on for a mainnet build: it turns on `WriteAccount`, which can write any account the game owns.
 - Never take a CPI target's program id from a caller-supplied account; compare against `src/ids.rs`.
 - The crate must keep building for `wasm32-unknown-unknown` and `no_std` (`rng`).
 - Keys live in `~/keys`, never here. `.githooks/pre-commit` refuses key arrays (`git config core.hooksPath .githooks`).

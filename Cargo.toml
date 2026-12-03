@@ -17,6 +17,8 @@ program = [
     "dep:sha2",
 ]
 std = []
+# Devnet-only operator tools (`admin::WriteAccount`). Never on for a mainnet build.
+devnet = []
 
 [dependencies]
 pinocchio = { version = "0.11.2", default-features = false, features = [

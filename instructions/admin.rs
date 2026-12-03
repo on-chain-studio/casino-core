@@ -207,4 +207,21 @@ impl Program {
             admin.info.as_view(), analytics.info.as_view(), permission.info.as_view(), permission_program.info.as_view(),
         )?)
     }
+
+    /// Devnet only: raw bytes into an account the program owns. A build without the `devnet`
+    /// feature refuses it.
+    pub fn write_account<'a>(
+        &self,
+        admin: &Signer<'a>,
+        account: &mut Account<'a>,
+        house: &mut Account<'a>,
+        ephemeral_vault: &mut Account<'a>,
+        magic_program: &Account<'a>,
+        args: WriteAccount,
+    ) -> Result<()> {
+        Ok(args.process::<Self>(
+            admin.info.as_view(), account.info.as_view(), house.info.as_view(), ephemeral_vault.info.as_view(),
+            magic_program.info.as_view(),
+        )?)
+    }
 }
