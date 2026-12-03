@@ -45,6 +45,7 @@ pub fn create(
     args: &[u8],
     movements: &[Movement],
 ) -> ProgramResult {
+    crate::guard::program(vault_program, &VAULT_PROGRAM)?;
     // The vault is handed these beside the authority's signature.
     crate::magicblock::require_magic(magic_program, ephemeral_vault)?;
     crate::magicblock::require_magic_context(magic_context)?;

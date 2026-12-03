@@ -13,6 +13,9 @@ pub const VAULT_PROGRAM: Pubkey = Pubkey::from_str_const("VAULTrDSUBZ8AXL2kGVYE8
 /// The vault's seedless authority — its signature is what marks a settle callback as genuine.
 pub const VAULT_AUTHORITY: Pubkey = Pubkey::from_str_const("341xevm3ejTyZCncco8UdEuiagcBbZQtJnEgsDDYBcgs");
 
+/// The vault's reserve, `["vault"]` there: holds the SOL every ledger's balance stands for.
+pub const VAULT_RESERVE: Pubkey = Pubkey::from_str_const("D7RBHLUyznpeEoYmaXgQhFRB1iczLsz1Gk8k2VJXoWnh");
+
 pub const TOKEN_PROGRAM: Pubkey = Pubkey::from_str_const("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 pub const TOKEN_2022_PROGRAM: Pubkey = Pubkey::from_str_const("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 

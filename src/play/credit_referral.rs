@@ -37,6 +37,7 @@ impl CreditReferral {
         guard::house::<P::Game>(house)?;
         guard::require(analytics, &P::Game::ANALYTICS)?;
         guard::require(ephemeral_vault, &EPHEMERAL_VAULT_ID)?;
+        crate::magicblock::require_magic_program(magic_program)?;
 
         if !P::current(player) {
             return Ok(());

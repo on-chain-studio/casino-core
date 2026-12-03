@@ -16,6 +16,7 @@ impl GrowAnalytics {
     #[inline(always)]
     pub fn process<C: Casino>(&self, admin: &AccountInfo, analytics: &AccountInfo, system_program: &AccountInfo) -> ProgramResult {
         C::require_admin(admin)?;
+        crate::guard::program(system_program, &SYSTEM_PROGRAM)?;
         pda::validate(&C::ID, analytics, &[b"analytics"])?;
         if !analytics.owned_by(&C::ID) {
             return Err(ProgramError::IllegalOwner);

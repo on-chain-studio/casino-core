@@ -33,7 +33,8 @@ impl StandUp<'_> {
     /// those members by `SyncAnalyticsPermission`.
     pub fn process<C: Casino>(&self, config_size: usize, analytics_size: usize) -> Result<Stood, ProgramError> {
         C::require_admin(self.initializer)?;
-        guard::require(self.permission_program, &PERMISSION_PROGRAM)?;
+        guard::program(self.permission_program, &PERMISSION_PROGRAM)?;
+        guard::program(self.system_program, &SYSTEM_PROGRAM)?;
 
         let config = create::<C>(self.initializer, self.config, b"config", config_size)?;
 
@@ -66,6 +67,7 @@ impl StandUp<'_> {
         if self.config.data_len() >= size {
             return Ok(());
         }
+        guard::program(self.system_program, &SYSTEM_PROGRAM)?;
         let required = pda::min_balance(size);
         let held = self.config.lamports();
         if held < required {

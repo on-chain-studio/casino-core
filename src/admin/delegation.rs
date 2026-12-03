@@ -30,6 +30,7 @@ impl Delegate {
         // Admin-gated: delegate_account zeroes the PDA's data on handoff, so open access is a
         // griefing vector.
         C::require_admin(payer)?;
+        crate::guard::program(owner_program, &C::ID)?;
         let seeds: Vec<&[u8]> = self.pda_seeds.iter().map(|v| v.as_slice()).collect();
         delegate_account(
             payer, pda, owner_program, buffer, delegation_record, delegation_metadata, delegation_program,

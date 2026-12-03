@@ -49,6 +49,9 @@ pub fn set(
     if *permission_program.address() != PERMISSION_PROGRAM {
         return Err(ProgramError::IncorrectProgramId);
     }
+    if *permission.address() != address(account.address()) {
+        return Err(ProgramError::InvalidArgument);
+    }
     if permission.data_len() != 0 {
         return Ok(());
     }

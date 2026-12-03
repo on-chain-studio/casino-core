@@ -29,11 +29,14 @@ impl SyncAnalyticsPermission {
     ) -> ProgramResult {
         C::require_admin(admin)?;
         let bump = pda::validate(&C::ID, analytics, &[b"analytics"])?;
-        if *permission_program.address() != PERMISSION_PROGRAM || !permission.owned_by(&PERMISSION_PROGRAM) {
+        if *permission_program.address() != PERMISSION_PROGRAM {
             return Err(ProgramError::IncorrectProgramId);
         }
         if *permission.address() != permission::address(analytics.address()) {
             return Err(ProgramError::InvalidSeeds);
+        }
+        if !permission.owned_by(&PERMISSION_PROGRAM) {
+            return Err(ProgramError::IncorrectProgramId);
         }
 
         let wanted: Vec<Member> = C::analytics_members()

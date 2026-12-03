@@ -22,6 +22,7 @@ impl GrowConfig {
         system_program: &AccountInfo,
     ) -> ProgramResult {
         C::require_admin(admin)?;
+        crate::guard::program(system_program, &SYSTEM_PROGRAM)?;
         if self.add == 0 {
             return Err(ProgramError::InvalidInstructionData);
         }

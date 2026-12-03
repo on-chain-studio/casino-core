@@ -13,6 +13,8 @@ impl AddCaller {
     pub fn process<C: Casino>(&self, admin: &AccountInfo, owner: &AccountInfo,
         account: &AccountInfo, permission: &AccountInfo, acl: &AccountInfo, vault_program: &AccountInfo) -> ProgramResult {
         C::require_admin(admin)?;
+        crate::guard::program(vault_program, &crate::ids::VAULT_PROGRAM)?;
+        crate::guard::program(acl, &crate::ids::PERMISSION_PROGRAM)?;
         if let Some(which) = self.treasury {
             if !self.seeds.is_empty() { return Err(ProgramError::InvalidInstructionData); }
             let (seed, bump) = C::treasury(which, owner)?;
