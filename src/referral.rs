@@ -258,9 +258,23 @@ pub fn credit_instruction(
 pub const CREDIT_SLOT: usize = marker::SIZE + 8;
 
 /// What a credit scheduled now carries: its own `amount`, on top of what a credit still waiting
-/// in the slot was to bring. `held` is the slot's marker, `pending` the amount beside it.
-pub fn merged(held: &marker::Marker, pending: u64, amount: u64) -> Option<u64> {
-    if held == &[0; marker::SIZE] { Some(amount) } else { pending.checked_add(amount) }
+/// in the slot was to bring its referrer (`pending`), when it `waits` for the same one. A credit
+/// waiting for another referrer is forfeit: its cut stays with the house rather than go to
+/// someone who did not earn it.
+pub fn merged(waits: bool, pending: u64, amount: u64) -> Option<u64> {
+    if waits { pending.checked_add(amount) } else { Some(amount) }
+}
+
+/// Whether the marker `held` is a credit of `pending` to `account`. The slot keeps no referrer:
+/// the marker is the hash of the credit that waits, so it is that credit made again and compared.
+#[allow(clippy::too_many_arguments)]
+fn waits_for(
+    held: &marker::Marker, pending: u64, game: &Pubkey, house: &Pubkey, account: &Pubkey, analytics: &Pubkey, number: u64,
+    play: &Pubkey,
+) -> bool {
+    held != &[0; marker::SIZE] && [false, true].iter().any(|link| {
+        held == &marker::of_instruction(&credit_instruction(game, house, account, analytics, number, pending, play, *link))
+    })
 }
 
 fn pending(play: &AccountInfo, mark_at: usize) -> Result<(marker::Marker, u64), ProgramError> {
@@ -281,8 +295,9 @@ fn set_pending(play: &AccountInfo, mark_at: usize, amount: u64) -> ProgramResult
 /// `link`, also linking the player's account to it, which is worth a task even at no cut. Its
 /// marker and its amount go in the [`CREDIT_SLOT`] at `mark_at` of `play`, the player's account.
 ///
-/// A credit still waiting there has not landed: this one carries its amount too and takes its
-/// place, so the one that was waiting no longer matches the marker and does nothing.
+/// A credit still waiting there has not landed: this one takes its place, so the one that was
+/// waiting no longer matches the marker and does nothing. Its amount is carried along when it was
+/// for this same `account`, and forfeit to the house when it was for another referrer.
 #[allow(clippy::too_many_arguments)]
 pub fn schedule_credit(
     game: &Pubkey,
@@ -303,7 +318,8 @@ pub fn schedule_credit(
         return Ok(());
     }
     let (held, waiting) = pending(play, mark_at)?;
-    let amount = merged(&held, waiting, amount).ok_or(ProgramError::ArithmeticOverflow)?;
+    let waits = waits_for(&held, waiting, game, house.address(), account, analytics, number, play.address());
+    let amount = merged(waits, waiting, amount).ok_or(ProgramError::ArithmeticOverflow)?;
     let credit = credit_instruction(game, house.address(), account, analytics, number, amount, play.address(), link);
     let mark = task::schedule_marked(
         house, house_seeds, magic_context, magic_program, &credit, credit_id(game, play.address(), generation), TASK_MS, 1,
@@ -485,11 +501,21 @@ mod tests {
 
     #[test]
     fn a_credit_carries_what_was_waiting() {
-        assert_eq!(merged(&[0; 32], 0, 50_000), Some(50_000));
-        assert_eq!(merged(&[0; 32], 7, 50_000), Some(50_000), "no marker, nothing waiting");
-        assert_eq!(merged(&[1; 32], 50_000, 20_000), Some(70_000));
-        assert_eq!(merged(&[1; 32], 0, 0), Some(0), "a link at no cut");
-        assert_eq!(merged(&[1; 32], u64::MAX, 1), None);
+        assert_eq!(merged(false, 7, 50_000), Some(50_000), "nothing waiting for this referrer");
+        assert_eq!(merged(true, 50_000, 20_000), Some(70_000));
+        assert_eq!(merged(true, 0, 0), Some(0), "a link at no cut");
+        assert_eq!(merged(true, u64::MAX, 1), None);
+
+        let key = |n: u8| Pubkey::new_from_array([n; 32]);
+        let (game, house, analytics, play) = (key(1), key(2), key(3), key(4));
+        let waiting = |account: u8, amount: u64, link: bool| {
+            marker::of_instruction(&credit_instruction(&game, &house, &key(account), &analytics, 29, amount, &play, link))
+        };
+        let waits = |held: &marker::Marker, account: u8| waits_for(held, 50_000, &game, &house, &key(account), &analytics, 29, &play);
+        assert!(waits(&waiting(5, 50_000, false), 5));
+        assert!(waits(&waiting(5, 50_000, true), 5), "a credit that links waits for its referrer too");
+        assert!(!waits(&waiting(5, 50_000, false), 6), "another referrer's credit is forfeit");
+        assert!(!waits(&[0; 32], 5), "no marker, nothing waiting");
     }
 
     #[test]

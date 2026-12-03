@@ -49,6 +49,8 @@ needs another game's permission.
 4. **The credit** (`CreditReferral`) with a player's account links it only if the referrer's
    account exists, then credits the cut. A player linked to that same account meanwhile is only
    credited; one linked to anyone else is left alone, and so is that cut.
+   A credit still waiting on the player's account when the next is scheduled is carried along only
+   when it was for the same referrer; one that was for another referrer is forfeit to the house.
 
 A linked player's bets are credited straight from the callback. Only the first stake of a link
 takes the two hops; a bet placed before they have run earns its referrer nothing.
