@@ -352,6 +352,9 @@ pub fn close_ledger(
         AccountMeta::new_readonly(*permission_program.address(), false),
         AccountMeta::new_readonly(*token_program.address(), false),
         AccountMeta::new_readonly(*system_program.address(), false),
+        // The vault's ninth account is a wallet's session store. A program's ledger has none and
+        // the vault does not look at the slot, but it must be there: the system program fills it.
+        AccountMeta::new_readonly(*system_program.address(), false),
     ];
     let mut infos = vec![
         *vault_program, *treasury, *rent_payer, *ledger, *reserve, *permission, *permission_program, *token_program,
