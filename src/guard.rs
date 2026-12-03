@@ -13,6 +13,24 @@ pub fn require(account: &AccountInfo, key: &Pubkey) -> ProgramResult {
     Ok(())
 }
 
+/// Refuses unless `account` is the program `id`. Every program an instruction is handed is one
+/// that never changes, so each is compared before it is called or handed on: a program in
+/// between may invoke whatever it is given, with our signer's signature.
+pub fn program(account: &AccountInfo, id: &Pubkey) -> ProgramResult {
+    if account.address() != id {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    Ok(())
+}
+
+/// Refuses unless `account` is one of the two token programs.
+pub fn token_program(account: &AccountInfo) -> ProgramResult {
+    if account.address() != &crate::ids::TOKEN_PROGRAM && account.address() != &crate::ids::TOKEN_2022_PROGRAM {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    Ok(())
+}
+
 /// Refuses unless `magic_context` is the rollup's Magic context: the house signs what it
 /// schedules there.
 pub fn magic_context(magic_context: &AccountInfo) -> ProgramResult {

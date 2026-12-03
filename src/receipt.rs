@@ -45,6 +45,9 @@ pub fn create(
     args: &[u8],
     movements: &[Movement],
 ) -> ProgramResult {
+    // The vault is handed these beside the authority's signature.
+    crate::magicblock::require_magic(magic_program, ephemeral_vault)?;
+    crate::magicblock::require_magic_context(magic_context)?;
     let mut data = Vec::with_capacity(64 + movements.len() * MOVEMENT_SIZE + owners.len() * 32 + args.len());
     data.extend_from_slice(&CREATE_RECEIPT_DISC);
     data.extend_from_slice(&(movements.len() as u32).to_le_bytes());

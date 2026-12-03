@@ -3,7 +3,8 @@
 //! (their key must consent); paying out credits the player (house signs alone).
 
 use crate::chain::*;
-use crate::ids::VAULT_PROGRAM;
+use crate::guard;
+use crate::ids::{DELEGATION_PROGRAM_ID, PERMISSION_PROGRAM, VAULT_PROGRAM};
 
 /// Anchor's `sha256("global:<name>")[..8]`.
 const SETTLE_DISC: [u8; 8] = [175, 42, 185, 87, 144, 131, 102, 212];
@@ -64,6 +65,7 @@ pub fn settle(
     mint: &Pubkey,
     amount: u64,
 ) -> ProgramResult {
+    guard::program(vault_program, &VAULT_PROGRAM)?;
     let mut data = Vec::with_capacity(48);
     data.extend_from_slice(&SETTLE_DISC);
     data.extend_from_slice(mint.as_ref());
@@ -102,6 +104,9 @@ pub fn delegate_ledger(
     treasury_seeds: &[&[u8]],
     validator: &Pubkey,
 ) -> ProgramResult {
+    guard::program(vault_program, &VAULT_PROGRAM)?;
+    guard::program(delegation_program, &DELEGATION_PROGRAM_ID)?;
+    guard::program(system_program, &SYSTEM_PROGRAM)?;
     let mut data = Vec::with_capacity(41);
     data.extend_from_slice(&DELEGATE_LEDGER_DISC);
     data.push(1); // Some(validator)
@@ -146,6 +151,10 @@ pub fn undelegate_ledger(
     fees_vault: &AccountInfo,
     treasury_seeds: &[&[u8]],
 ) -> ProgramResult {
+    guard::program(vault_program, &VAULT_PROGRAM)?;
+    // The vault is handed these beside the treasury's signature.
+    crate::magicblock::require_magic_program(magic_program)?;
+    crate::magicblock::require_magic_context(magic_context)?;
     // Admin pays the commit (the only writable non-delegated identity); treasury signs as owner.
     let ix = Instruction {
         program_id: VAULT_PROGRAM,
@@ -182,6 +191,9 @@ pub fn set_privacy(
     treasury_seeds: &[&[u8]],
     public: bool,
 ) -> ProgramResult {
+    guard::program(vault_program, &VAULT_PROGRAM)?;
+    guard::program(permission_program, &PERMISSION_PROGRAM)?;
+    guard::program(system_program, &SYSTEM_PROGRAM)?;
     // The two vault structs order their accounts differently; follow each exactly.
     let (accounts, data) = if public {
         (
@@ -231,6 +243,9 @@ pub fn open_ledger(
     treasury_seeds: &[&[u8]],
     slots: u16,
 ) -> ProgramResult {
+    guard::program(vault_program, &VAULT_PROGRAM)?;
+    guard::program(permission_program, &PERMISSION_PROGRAM)?;
+    guard::program(system_program, &SYSTEM_PROGRAM)?;
     let mut data = Vec::with_capacity(64);
     data.extend_from_slice(&OPEN_PDA_LEDGER_DISC);
     data.extend_from_slice(&slots.to_le_bytes());
@@ -263,6 +278,7 @@ pub fn authorize_ledger(
     ledger: &AccountInfo,
     treasury_seeds: &[&[u8]],
 ) -> ProgramResult {
+    guard::program(vault_program, &VAULT_PROGRAM)?;
     let mut data = Vec::with_capacity(48);
     data.extend_from_slice(&AUTHORIZE_PDA_LEDGER_DISC);
     data.extend_from_slice(program_id.as_ref());
@@ -298,6 +314,10 @@ pub fn close_ledger(
     extra: &[AccountInfo],
     treasury_seeds: &[&[u8]],
 ) -> ProgramResult {
+    guard::program(vault_program, &VAULT_PROGRAM)?;
+    guard::program(permission_program, &PERMISSION_PROGRAM)?;
+    guard::token_program(token_program)?;
+    guard::program(system_program, &SYSTEM_PROGRAM)?;
     let mut accounts = vec![
         AccountMeta::new(*treasury.address(), true),
         AccountMeta::new(*rent_payer.address(), true),
@@ -328,7 +348,8 @@ pub fn close_ledger(
 pub fn add_caller(program_id: &Pubkey, vault: &AccountInfo, treasury: &AccountInfo,
     ledger: &AccountInfo, permission: &AccountInfo, acl: &AccountInfo,
     treasury_seeds: &[&[u8]], caller: &Pubkey) -> ProgramResult {
-    if vault.address() != &VAULT_PROGRAM { return Err(ProgramError::IncorrectProgramId); }
+    guard::program(vault, &VAULT_PROGRAM)?;
+    guard::program(acl, &PERMISSION_PROGRAM)?;
     let mut data = vec![179, 6, 243, 124, 245, 19, 225, 185];
     data.extend_from_slice(program_id.as_ref());
     data.extend_from_slice(&seeds_arg(treasury_seeds));

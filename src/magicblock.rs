@@ -25,6 +25,33 @@ fn signers<'a>(lists: &'a [Vec<Seed<'a>>]) -> Vec<Signer<'a, 'a>> {
     lists.iter().map(|list| Signer::from(list.as_slice())).collect()
 }
 
+/// Refuses unless `magic_program` is the Magic program. Every call that hands it on checks it
+/// here first, whoever makes the CPI: a program in between (the permission program, the vault)
+/// may invoke whatever account it is given, with our signer's signature.
+pub fn require_magic_program(magic_program: &AccountInfo) -> ProgramResult {
+    if magic_program.address() != &MAGIC_PROGRAM_ID {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    Ok(())
+}
+
+/// As [`require_magic_program`], for a call that also hands on the rollup's ephemeral vault.
+pub fn require_magic(magic_program: &AccountInfo, ephemeral_vault: &AccountInfo) -> ProgramResult {
+    require_magic_program(magic_program)?;
+    if ephemeral_vault.address() != &EPHEMERAL_VAULT_ID {
+        return Err(ProgramError::InvalidArgument);
+    }
+    Ok(())
+}
+
+/// Refuses unless `magic_context` is the rollup's Magic context.
+pub fn require_magic_context(magic_context: &AccountInfo) -> ProgramResult {
+    if magic_context.address() != &MAGIC_CONTEXT_ID {
+        return Err(ProgramError::InvalidArgument);
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------------------------
 // Delegation
 
@@ -90,9 +117,8 @@ pub fn commit_and_undelegate(
     magic_fee_vault: Option<&AccountInfo>,
     committed: &[AccountInfo],
 ) -> ProgramResult {
-    if magic_program.address() != &MAGIC_PROGRAM_ID {
-        return Err(ProgramError::IncorrectProgramId);
-    }
+    require_magic_program(magic_program)?;
+    require_magic_context(magic_context)?;
     // The intent bundle, not the crate's older schedule-commit call: that one puts the fee
     // vault where the Magic program expects a committed account and is refused on the TEE.
     let mut bundle = erp::intent_bundle::MagicIntentBundleBuilder::new(*payer, *magic_context, *magic_program);
@@ -115,9 +141,7 @@ pub fn create_ephemeral_account(
     data_len: u32,
     signers_seeds: &[&[&[u8]]],
 ) -> ProgramResult {
-    if magic_program.address() != &MAGIC_PROGRAM_ID {
-        return Err(ProgramError::IncorrectProgramId);
-    }
+    require_magic(magic_program, vault)?;
     let lists: Vec<Vec<Seed>> = signers_seeds.iter().map(|list| seeds(list)).collect();
     EphemeralAccount::new(sponsor, ephemeral, vault, magic_program).with_signers(&signers(&lists)).create(data_len)
 }
@@ -130,9 +154,7 @@ pub fn resize_ephemeral_account(
     data_len: u32,
     signers_seeds: &[&[&[u8]]],
 ) -> ProgramResult {
-    if magic_program.address() != &MAGIC_PROGRAM_ID {
-        return Err(ProgramError::IncorrectProgramId);
-    }
+    require_magic(magic_program, vault)?;
     let lists: Vec<Vec<Seed>> = signers_seeds.iter().map(|list| seeds(list)).collect();
     EphemeralAccount::new(sponsor, ephemeral, vault, magic_program).with_signers(&signers(&lists)).resize(data_len)
 }
@@ -145,9 +167,7 @@ pub fn close_ephemeral_account(
     vault: &AccountInfo,
     signers_seeds: &[&[&[u8]]],
 ) -> ProgramResult {
-    if magic_program.address() != &MAGIC_PROGRAM_ID {
-        return Err(ProgramError::IncorrectProgramId);
-    }
+    require_magic(magic_program, vault)?;
     let lists: Vec<Vec<Seed>> = signers_seeds.iter().map(|list| seeds(list)).collect();
     EphemeralAccount::new(sponsor, ephemeral, vault, magic_program).with_signers(&signers(&lists)).close()
 }
@@ -180,6 +200,9 @@ pub fn create_permission(
     members: &[Pubkey],
     signers_seeds: &[&[&[u8]]],
 ) -> ProgramResult {
+    if system_program.address() != &SYSTEM_PROGRAM {
+        return Err(ProgramError::IncorrectProgramId);
+    }
     let mut buffer = empty_members();
     let count = members_with(0, members, &mut buffer)?;
     let list = seeds(signers_seeds.first().ok_or(ProgramError::InvalidArgument)?);
@@ -213,6 +236,8 @@ pub fn create_ephemeral_permission(
     if permission_program.address() != &PERMISSION_PROGRAM_ID {
         return Err(ProgramError::IncorrectProgramId);
     }
+    // The permission program invokes the Magic program it is handed, with the payer's signature.
+    require_magic(magic_program, vault)?;
     let mut buffer = empty_members();
     let count = members_with(flags, members, &mut buffer)?;
     let lists: Vec<Vec<Seed>> = signers_seeds.iter().map(|list| seeds(list)).collect();
@@ -243,6 +268,8 @@ pub fn close_ephemeral_permission(
     if permission_program.address() != &PERMISSION_PROGRAM_ID {
         return Err(ProgramError::IncorrectProgramId);
     }
+    // The permission program invokes the Magic program it is handed, with the payer's signature.
+    require_magic(magic_program, vault)?;
     let lists: Vec<Vec<Seed>> = signers_seeds.iter().map(|list| seeds(list)).collect();
     erp::acl::CloseEphemeralPermission {
         permissioned_account: permissioned,

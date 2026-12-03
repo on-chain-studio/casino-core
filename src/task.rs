@@ -22,7 +22,6 @@
 #![allow(deprecated)]
 
 use crate::chain::*;
-use crate::magicblock::MAGIC_PROGRAM_ID;
 use crate::marker::{self, Marker};
 use ephemeral_rollups_pinocchio::crank::{CancelCrankCpi, CrankInstruction, ScheduleCrankArgs, ScheduleCrankCpi};
 use pinocchio::cpi::{Seed, Signer};
@@ -47,9 +46,8 @@ pub fn schedule(
     interval_ms: u64,
     iterations: u64,
 ) -> ProgramResult {
-    if magic_program.address() != &MAGIC_PROGRAM_ID {
-        return Err(ProgramError::IncorrectProgramId);
-    }
+    crate::magicblock::require_magic_program(magic_program)?;
+    crate::magicblock::require_magic_context(magic_context)?;
     let metas: Vec<InstructionAccount> = inner
         .accounts
         .iter()
@@ -95,9 +93,8 @@ pub fn cancel(
     magic_program: &AccountInfo,
     id: u64,
 ) -> ProgramResult {
-    if magic_program.address() != &MAGIC_PROGRAM_ID {
-        return Err(ProgramError::IncorrectProgramId);
-    }
+    crate::magicblock::require_magic_program(magic_program)?;
+    crate::magicblock::require_magic_context(magic_context)?;
     let seeds: Vec<Seed> = payer_seeds.iter().map(|seed| Seed::from(*seed)).collect();
     CancelCrankCpi { authority: *payer, task_context: *magic_context, magic_program: *magic_program, crank_id: id as i64 }
         .invoke_signed(&[Signer::from(seeds.as_slice())])

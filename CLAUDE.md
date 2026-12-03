@@ -33,6 +33,7 @@ It is a library only: no program entrypoint, no cli, no deploy.
 - Direct lamport writes come after the last CPI.
 - The `devnet` feature is never on for a mainnet build: it turns on `WriteAccount`, which can write any account the game owns.
 - Never take a CPI target's program id from a caller-supplied account; compare against `src/ids.rs`.
+- The Magic program, the Magic context and the ephemeral vault are compared with their constants wherever they are handed on, also to a program in between (the permission program invokes whatever Magic program it is given, with the payer's signature): `magicblock::require_magic*`.
 - The crate must keep building for `wasm32-unknown-unknown` and `no_std` (`rng`).
 - Keys live in `~/keys`, never here. `.githooks/pre-commit` refuses key arrays (`git config core.hooksPath .githooks`).
 - `main` is the development line.

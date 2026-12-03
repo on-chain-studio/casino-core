@@ -134,6 +134,8 @@ pub fn upgrade_ephemeral(
     if !permission.owned_by(&PERMISSION_PROGRAM) {
         return Err(ProgramError::IllegalOwner);
     }
+    // The permission program invokes the Magic program it is handed, with the payer's signature.
+    magicblock::require_magic(magic_program, ephemeral_vault)?;
     use ephemeral_rollups_pinocchio::acl::{EphemeralMembersArgs, Member, MemberFlags, UpdateEphemeralPermission};
     use pinocchio::cpi::{Seed, Signer};
     let mut listed = listed(&permission.try_borrow()?, account.address(), program_id)?;
