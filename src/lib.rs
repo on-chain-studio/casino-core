@@ -14,6 +14,8 @@
 //!   ([`observe`]).
 //! - what a referrer earns, and what MagicBlock Quests may ask about a player ([`referral`],
 //!   [`quests`]).
+//! - a game's account per player, and the instructions that are the same over it whichever game
+//!   it is: the referral tasks, the quest questions, the permission upgrade ([`play`]).
 //!
 //! A game plugs in through [`Casino`]: its id, its admins, and which treasury PDAs it owns. Its own
 //! `#[program]` block names the instructions and their numbers.
@@ -33,6 +35,9 @@ pub mod analytics;
 pub mod chain;
 #[cfg(feature = "program")]
 pub mod error;
+/// The checks on the accounts an instruction is handed.
+#[cfg(feature = "program")]
+pub mod guard;
 #[cfg(feature = "program")]
 pub mod ids;
 #[cfg(feature = "program")]
@@ -46,10 +51,16 @@ pub mod observe;
 pub mod pda;
 #[cfg(feature = "program")]
 pub mod permission;
+/// A game's account per player, and the instructions every game takes over it as they are.
+#[cfg(feature = "program")]
+pub mod play;
 #[cfg(feature = "program")]
 pub mod quests;
 #[cfg(feature = "program")]
 pub mod receipt;
+/// A request for a receipt between a player and the house, and its settle.
+#[cfg(feature = "program")]
+pub mod request;
 #[cfg(feature = "program")]
 pub mod referral;
 /// Whether a key may act for a wallet: the wallet's session store at the vault.
@@ -79,6 +90,11 @@ use chain::{AccountInfo, ProgramError, ProgramResult, Pubkey};
 ///     const ID: Pubkey = crate::ID;
 ///     const CALLERS: &'static [Pubkey] = &[];
 ///     const TREASURIES: &'static [&'static [u8]] = &[b"house"];
+///     const HOUSE: Pubkey = constants::HOUSE;
+///     const HOUSE_BUMP: u8 = constants::HOUSE_BUMP;
+///     const HOUSE_SEEDS: &'static [&'static [u8]] = &[b"house", &[constants::HOUSE_BUMP]];
+///     const HOUSE_LEDGER: Pubkey = constants::HOUSE_LEDGER;
+///     const ANALYTICS: Pubkey = constants::ANALYTICS;
 /// }
 /// ```
 #[cfg(feature = "program")]
@@ -94,6 +110,23 @@ pub trait Casino {
     /// it is what every treasury instruction's `which` byte means, so a seed may be appended but
     /// never reordered or removed.
     const TREASURIES: &'static [&'static [u8]];
+
+    /// The account the game keeps per player, which the instructions in `instructions/play.rs`
+    /// are over.
+    type Play: play::Play<Game = Self>;
+
+    /// The program's own fixed accounts, written out: an instruction compares the account it is
+    /// handed with the constant instead of searching for the address, which costs about 4,700 CU
+    /// a search. A game holds each to its seeds in a test.
+    ///
+    /// `["house"]`, its bump and the seeds it signs with (`&[b"house", &[HOUSE_BUMP]]`).
+    const HOUSE: Pubkey;
+    const HOUSE_BUMP: u8;
+    const HOUSE_SEEDS: &'static [&'static [u8]];
+    /// The house's ledger at the vault.
+    const HOUSE_LEDGER: Pubkey;
+    /// `["analytics"]`.
+    const ANALYTICS: Pubkey;
 
     fn is_admin(key: &Pubkey) -> bool {
         Self::ADMINS.contains(key)

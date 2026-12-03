@@ -50,6 +50,10 @@ pub const FLOOR: Pubkey = Pubkey::from_str_const("EzQPZpLj8DccG7M7VCyr9kEm4wFLZi
 /// The floor's `["house"]` PDA, pinned so a callback need not derive it.
 pub const FLOOR_HOUSE: Pubkey = Pubkey::from_str_const("7S7JCKfXw5q13JKxGz18rnL1xZoMc4tkxE3NiphD6eEz");
 
+/// The one key the quest questions answer: MagicBlock Quests' lookup signs its simulations with
+/// it. It holds nothing; whoever has it learns whether a wallet has played, and nothing else.
+pub const QUEST_VERIFIER: Pubkey = Pubkey::from_str_const("4cd9zCgws9FKUmkLudUnyXzszc5zh71i1LFRerWkwcVr");
+
 /// The rollup's task scheduler signs each task it fires with `["crank-executor", payer]` here.
 pub const CRANK_PROGRAM: Pubkey = Pubkey::from_str_const("Crank11111111111111111111111111111111111111");
 

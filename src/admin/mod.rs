@@ -14,6 +14,7 @@ pub mod grow_config;
 pub mod grow_analytics;
 pub mod close_player_account;
 pub mod sync_analytics_permission;
+pub mod stand_up;
 
 pub use delegation::{Delegate, RequestUndelegation, Undelegate};
 pub use open_ledger::OpenLedger;
@@ -27,6 +28,7 @@ pub use grow_config::GrowConfig;
 pub use grow_analytics::GrowAnalytics;
 pub use close_player_account::close_player_account;
 pub use sync_analytics_permission::SyncAnalyticsPermission;
+pub use stand_up::{StandUp, Stood};
 
 pub mod add_caller;
 pub use add_caller::AddCaller;

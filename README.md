@@ -17,6 +17,9 @@ scratch cards, video bingo and blackjack all stand on it.
 | `shelf` | A game's `["config"]` account as a shelf of published items — machines, cards — and its growth. |
 | `analytics`, `pda`, `error` | Per-mint payout rows, PDA validation and rent, the shared error codes. |
 | `admin` | The instructions that open, fund, delegate and close a game's ledgers, grow its shelf, and close a stranded player account. |
+| `guard` | The checks an instruction makes on the accounts it is handed: a fixed account against its constant, a signer against the wallet it acts for. |
+| `request` | A receipt request and its settle: the accounts every request opens its receipt over, and every settle callback's first check. |
+| `play` | A game's account per player (`Play`, `Quested`, `Referred`) and the instructions every game answers the same way over it: its permission, the quest lookups, the referral tasks. |
 | `rng` | xoroshiro128++ seeded through splitmix64 — the stream a game engine draws from, on chain and in the client. |
 
 ## What a game says about itself
@@ -27,7 +30,32 @@ One impl, on its `#[program]` struct:
 impl Casino for Slots {
     const ID: Pubkey = crate::ID;
     const TREASURIES: &'static [&'static [u8]] = &[b"house"];
+    type Play = Spin;
+    const HOUSE: Pubkey = HOUSE;
+    const HOUSE_BUMP: u8 = HOUSE_BUMP;
+    const HOUSE_SEEDS: &'static [&'static [u8]] = HOUSE_SEEDS;
+    const HOUSE_LEDGER: Pubkey = HOUSE_LEDGER;
+    const ANALYTICS: Pubkey = ANALYTICS;
 }
+```
+
+The fixed accounts are written out so an instruction compares instead of deriving; the game holds
+each to its seeds in a unit test. `Play` is the game's account per player, described once in an
+impl of `play::Play` (and `Quested`, `Referred` where the game has those sections).
+
+## Instructions a game includes
+
+`instructions/admin.rs` and `instructions/play.rs` are not modules: they hold the `#[program]`
+methods every game writes the same way, and a game's block includes the ones it answers, each
+under its own number:
+
+```rust
+#[program(
+    id = "...",
+    include("casino-core/instructions/admin.rs", open_ledger = 8, close_ledger = 11),
+    include("casino-core/instructions/play.rs", upgrade_permissions = 24),
+)]
+impl Slots { /* the game's own instructions */ }
 ```
 
 `ADMINS` defaults to the casino's pair. `TREASURIES` is wire format: the order is what every
